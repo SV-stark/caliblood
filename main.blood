@@ -1,0 +1,531 @@
+namespace caliblood
+
+fn format_epub_err(e: caliblood.epub.EpubError) -> str {
+    match e {
+        caliblood.epub.EpubError.Zip { msg } => "ZIP error: $msg",
+        caliblood.epub.EpubError.InvalidMimetype { actual } => "invalid EPUB mimetype: $actual",
+        caliblood.epub.EpubError.MissingContainer => "missing META-INF/container.xml",
+        caliblood.epub.EpubError.MissingOpfPath => "missing rootfile full-path in container.xml",
+        caliblood.epub.EpubError.MissingEntry { path } => "missing entry: $path",
+        caliblood.epub.EpubError.InvalidXml { msg } => "XML error: $msg",
+    }
+}
+
+fn writeln(s: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Stdio.write_out("$s\n")?
+}
+
+fn print_usage() needs { std.sys.Stdio } fails { std.sys.IoError } {
+    writeln("caliblood — pure-Blood EPUB toolkit (Phase 1 & 2 Calibre CLI parity)")?
+    writeln("")?
+    writeln("Usage:")?
+    writeln("  caliblood calibredb <cmd> [options]         Calibre library CLI (list/search/show_metadata/...)")?
+    writeln("  caliblood meta <file.epub> [options]        Read or update metadata (ebook-meta parity)")?
+    writeln("  caliblood polish <in.epub> [out.epub] [...] Polish EPUB (--upgrade-epub3, --smarten, --remove-unused)")?
+    writeln("  caliblood convert <in> <out> [options]      Convert EPUB <-> TXT/HTML/MD, CBZ -> EPUB")?
+    writeln("  caliblood chapter <file.epub> <index>       Print chapter plain text")?
+    writeln("  caliblood <file.epub>                       Shortcut for 'meta <file.epub>'")?
+    writeln("")?
+    writeln("Meta options:")?
+    writeln("  --title <S>        --title-sort <S>   --authors <A,B>    --author-sort <S>")?
+    writeln("  --series <S>       --index <N>        --tags <T1,T2>     --isbn <S>")?
+    writeln("  --publisher <S>    --pubdate <S>      --language <CODE>  --comments <S>")?
+    writeln("  --rating <N>       --get-cover <OUT>  --cover <IMG>      -o <OUT.epub>")?
+    writeln("")?
+    writeln("Convert options:")?
+    writeln("  --title <S>        --authors <S>")?
+}
+
+fn print_metadata(book: caliblood.epub.Epub) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let m = book.metadata
+    writeln("Title               : ${m.title}")?
+    if !m.title_sort.is_empty() { writeln("Title sort          : ${m.title_sort}")? }
+    if !m.creators.is_empty() { writeln("Author(s)           : ${std.text.join(m.creators, " & ")}")? }
+    if !m.author_sort.is_empty() { writeln("Author sort         : ${m.author_sort}")? }
+    if !m.publisher.is_empty() { writeln("Publisher           : ${m.publisher}")? }
+    if !m.pubdate.is_empty() { writeln("Published           : ${m.pubdate}")? }
+    if !m.language.is_empty() { writeln("Languages           : ${m.language}")? }
+    if !m.series.is_empty() {
+        let sidx = if m.series_index.is_empty() { "1" } else { m.series_index }
+        writeln("Series              : ${m.series} #$sidx")?
+    }
+    if !m.subjects.is_empty() { writeln("Tags                : ${std.text.join(m.subjects, ", ")}")? }
+    if !m.isbn.is_empty() { writeln("ISBN                : ${m.isbn}")? }
+    if !m.identifier.is_empty() { writeln("Identifiers         : ${m.identifier}")? }
+    if !m.rating.is_empty() { writeln("Rating              : ${m.rating}")? }
+    if !m.rights.is_empty() { writeln("Rights              : ${m.rights}")? }
+    if !m.description.is_empty() { writeln("Comments            : ${m.description}")? }
+    if !m.cover_href.is_empty() { writeln("Cover               : ${m.cover_href}")? }
+    writeln("EPUB Version        : ${book.version}")?
+    writeln("OPF Path            : ${book.opf_path}")?
+    writeln("Chapters            : ${book.chapter_count()}")?
+    if !book.toc.is_empty() {
+        writeln("")?
+        writeln("Table of Contents:")?
+        let i = 0
+        while i < book.toc.len() {
+            let e = book.toc[i]
+            writeln("  [$i] ${e.label} -> ${e.href}")?
+            i = i + 1
+        }
+    }
+}
+
+fn split_trimmed(s: str) -> Vec<str> {
+    let raw = s.split(",")
+    let out = Vec.new<str>()
+    let i = 0
+    while i < raw.len() {
+        let t = raw[i].trim()
+        if !t.is_empty() { out.push(t) }
+        i = i + 1
+    }
+    out
+}
+
+fn cmd_meta(args: Vec<str>, start_idx: u64) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    if start_idx >= args.len() {
+        std.sys.Stdio.eprintln("meta: missing <file.epub>")
+        return ()
+    }
+    let path = args[start_idx]
+    let patch = caliblood.epub.MetaPatch.empty()
+    let modified = false
+    let get_cover_path = ""
+    let set_cover_path = ""
+    let out_path = path.clone()
+
+    let i = start_idx + 1
+    while i < args.len() {
+        let flag = args[i]
+        if i + 1 >= args.len() {
+            std.sys.Stdio.eprintln("meta: missing value for $flag")
+            return ()
+        }
+        let val = args[i + 1]
+        if flag == "--title" { patch.title = Option.Some(val.clone()); modified = true }
+        else if flag == "--title-sort" { patch.title_sort = Option.Some(val.clone()); modified = true }
+        else if flag == "--authors" { patch.creators = Option.Some(split_trimmed(val)); modified = true }
+        else if flag == "--author-sort" { patch.author_sort = Option.Some(val.clone()); modified = true }
+        else if flag == "--series" { patch.series = Option.Some(val.clone()); modified = true }
+        else if flag == "--index" { patch.series_index = Option.Some(val.clone()); modified = true }
+        else if flag == "--tags" { patch.subjects = Option.Some(split_trimmed(val)); modified = true }
+        else if flag == "--isbn" { patch.isbn = Option.Some(val.clone()); modified = true }
+        else if flag == "--publisher" { patch.publisher = Option.Some(val.clone()); modified = true }
+        else if flag == "--pubdate" { patch.pubdate = Option.Some(val.clone()); modified = true }
+        else if flag == "--language" { patch.language = Option.Some(val.clone()); modified = true }
+        else if flag == "--comments" { patch.description = Option.Some(val.clone()); modified = true }
+        else if flag == "--rating" { patch.rating = Option.Some(val.clone()); modified = true }
+        else if flag == "--get-cover" { get_cover_path = val.clone() }
+        else if flag == "--cover" { set_cover_path = val.clone(); modified = true }
+        else if flag == "-o" { out_path = val.clone() }
+        else {
+            std.sys.Stdio.eprintln("meta: unknown option $flag")
+            return ()
+        }
+        i = i + 2
+    }
+
+    let data = try {
+        std.sys.Fs.read(path)?
+    } catch {
+        std.sys.IoError { .. } => {
+            std.sys.Stdio.eprintln("Failed to read file: $path")
+            return ()
+        }
+    }
+    let book = try {
+        caliblood.epub.Epub.open(move data)?
+    } catch {
+        e => {
+            std.sys.Stdio.eprintln(format_epub_err(e))
+            return ()
+        }
+    }
+
+    if !get_cover_path.is_empty() {
+        match book.extract_cover() {
+            Option.Some(cbytes) => {
+                std.sys.Fs.write(get_cover_path, cbytes)?
+                writeln("Saved cover to: $get_cover_path")?
+            }
+            Option.None => {
+                std.sys.Stdio.eprintln("No cover image found in $path")
+            }
+        }
+    }
+
+    if modified {
+        let new_cover: Option<Vec<u8>> = if !set_cover_path.is_empty() {
+            let cb = try {
+                std.sys.Fs.read(set_cover_path)?
+            } catch {
+                std.sys.IoError { .. } => {
+                    std.sys.Stdio.eprintln("Failed to read cover image: $set_cover_path")
+                    return ()
+                }
+            }
+            Option.Some(move cb)
+        } else {
+            Option.None
+        }
+
+        let updated = try {
+            book.save_with_updates(move patch, new_cover, false, false)?
+        } catch {
+            e => {
+                std.sys.Stdio.eprintln(format_epub_err(e))
+                return ()
+            }
+        }
+        std.sys.Fs.write(out_path, updated)?
+        writeln("Updated metadata written to: $out_path")?
+        return ()
+    }
+
+    if get_cover_path.is_empty() {
+        print_metadata(book)?
+    }
+}
+
+fn cmd_polish(args: Vec<str>) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    if args.len() < 2 {
+        std.sys.Stdio.eprintln("polish: usage: caliblood polish <in.epub> [out.epub] [--upgrade-epub3] [--smarten]")
+        return ()
+    }
+    let in_path = args[1]
+    let out_path = in_path.clone()
+    let upgrade = false
+    let smarten = false
+    let remove_unused = false
+
+    let i = 2
+    while i < args.len() {
+        let a = args[i]
+        if a == "--upgrade-epub3" { upgrade = true }
+        else if a == "--smarten" { smarten = true }
+        else if a == "--remove-unused" { remove_unused = true }
+        else if !a.starts_with("-") { out_path = a.clone() }
+        else {
+            std.sys.Stdio.eprintln("polish: unknown option $a")
+            return ()
+        }
+        i = i + 1
+    }
+
+    let data = try {
+        std.sys.Fs.read(in_path)?
+    } catch {
+        std.sys.IoError { .. } => {
+            std.sys.Stdio.eprintln("Failed to read file: $in_path")
+            return ()
+        }
+    }
+    let book = try {
+        caliblood.epub.Epub.open(move data)?
+    } catch {
+        e => {
+            std.sys.Stdio.eprintln(format_epub_err(e))
+            return ()
+        }
+    }
+    let polished = try {
+        book.save_polished(caliblood.epub.MetaPatch.empty(), Option.None, upgrade, smarten, remove_unused)?
+    } catch {
+        e => {
+            std.sys.Stdio.eprintln(format_epub_err(e))
+            return ()
+        }
+    }
+    std.sys.Fs.write(out_path, polished)?
+    writeln("Polished EPUB written to: $out_path")?
+}
+
+fn cmd_convert(args: Vec<str>) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    if args.len() < 3 {
+        std.sys.Stdio.eprintln("convert: usage: caliblood convert <input> <output> [--title T] [--authors A]")
+        return ()
+    }
+    let in_path = args[1]
+    let out_path = args[2]
+    let title = ""
+    let authors = ""
+
+    let i = 3
+    while i < args.len() {
+        let flag = args[i]
+        if i + 1 >= args.len() {
+            std.sys.Stdio.eprintln("convert: missing value for $flag")
+            return ()
+        }
+        if flag == "--title" { title = args[i + 1].clone() }
+        else if flag == "--authors" { authors = args[i + 1].clone() }
+        else {
+            std.sys.Stdio.eprintln("convert: unknown option $flag")
+            return ()
+        }
+        i = i + 2
+    }
+
+    let in_low = std.text.ascii_lower_str(in_path)
+    let out_low = std.text.ascii_lower_str(out_path)
+
+    if in_low.ends_with(".epub") {
+        let data = try {
+            std.sys.Fs.read(in_path)?
+        } catch {
+            std.sys.IoError { .. } => {
+                std.sys.Stdio.eprintln("Failed to read file: $in_path")
+                return ()
+            }
+        }
+        let book = try {
+            caliblood.epub.Epub.open(move data)?
+        } catch {
+            e => {
+                std.sys.Stdio.eprintln(format_epub_err(e))
+                return ()
+            }
+        }
+        let converted = try {
+            if out_low.ends_with(".txt") {
+                caliblood.convert.epub_to_txt(book)?
+            } else if out_low.ends_with(".html") || out_low.ends_with(".htm") {
+                caliblood.convert.epub_to_html(book)?
+            } else if out_low.ends_with(".md") || out_low.ends_with(".markdown") {
+                caliblood.convert.epub_to_markdown(book)?
+            } else {
+                std.sys.Stdio.eprintln("convert: unsupported target format for $out_path (use .txt, .html, or .md)")
+                return ()
+            }
+        } catch {
+            e => {
+                std.sys.Stdio.eprintln(format_epub_err(e))
+                return ()
+            }
+        }
+        std.sys.write_text(out_path, converted)?
+        writeln("Converted $in_path -> $out_path")?
+        return ()
+    }
+
+    if out_low.ends_with(".epub") {
+        let effective_title = if title.is_empty() { in_path.clone() } else { title }
+        if in_low.ends_with(".cbz") {
+            let cbz_bytes = try {
+                std.sys.Fs.read(in_path)?
+            } catch {
+                std.sys.IoError { .. } => {
+                    std.sys.Stdio.eprintln("Failed to read CBZ file: $in_path")
+                    return ()
+                }
+            }
+            let epub_bytes = try {
+                caliblood.convert.cbz_to_epub(effective_title, authors, move cbz_bytes)?
+            } catch {
+                e => {
+                    std.sys.Stdio.eprintln(format_epub_err(e))
+                    return ()
+                }
+            }
+            std.sys.Fs.write(out_path, epub_bytes)?
+            writeln("Converted $in_path -> $out_path")?
+            return ()
+        }
+        let text = try {
+            std.sys.Fs.read_text(in_path)?
+        } catch {
+            _ => {
+                std.sys.Stdio.eprintln("Failed to read text file: $in_path")
+                return ()
+            }
+        }
+        let epub_bytes = if in_low.ends_with(".md") || in_low.ends_with(".markdown") {
+            caliblood.convert.markdown_to_epub(effective_title, authors, text)
+        } else {
+            caliblood.convert.txt_to_epub(effective_title, authors, text)
+        }
+        std.sys.Fs.write(out_path, epub_bytes)?
+        writeln("Converted $in_path -> $out_path")?
+        return ()
+    }
+
+    std.sys.Stdio.eprintln("convert: unsupported pair ($in_path -> $out_path)")
+}
+
+fn cmd_chapter(args: Vec<str>) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    if args.len() < 3 {
+        std.sys.Stdio.eprintln("chapter: usage: caliblood chapter <file.epub> <index>")
+        return ()
+    }
+    let path = args[1]
+    let idx = try {
+        std.num.parse_u64(args[2])?
+    } catch {
+        _ => {
+            std.sys.Stdio.eprintln("Invalid chapter index: ${args[2]}")
+            return ()
+        }
+    }
+    let data = try {
+        std.sys.Fs.read(path)?
+    } catch {
+        std.sys.IoError { .. } => {
+            std.sys.Stdio.eprintln("Failed to read file: $path")
+            return ()
+        }
+    }
+    let book = try {
+        caliblood.epub.Epub.open(move data)?
+    } catch {
+        e => {
+            std.sys.Stdio.eprintln(format_epub_err(e))
+            return ()
+        }
+    }
+    let text = try {
+        book.chapter_text(idx)?
+    } catch {
+        e => {
+            std.sys.Stdio.eprintln(format_epub_err(e))
+            return ()
+        }
+    }
+    writeln(text)?
+}
+
+fn format_db_err(e: caliblood.calibredb.DbError) -> str {
+    match e {
+        caliblood.calibredb.DbError.SqlFailed { msg } => "calibredb SQL error: $msg",
+        caliblood.calibredb.DbError.Io { msg } => "calibredb I/O error: $msg",
+        caliblood.calibredb.DbError.NotFound { msg } => "calibredb not found: $msg",
+        caliblood.calibredb.DbError.BadArg { msg } => "calibredb argument error: $msg",
+    }
+}
+
+fn cmd_calibredb(args: Vec<str>) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
+    if args.len() < 2 {
+        writeln("Usage: caliblood calibredb <list|search|show_metadata|set_metadata|list_categories|custom_columns|saved_searches|check_library|export|embed_metadata> [options]")?
+        return ()
+    }
+    let sub = args[1]
+    let lib_path = caliblood.calibredb.default_library_path()
+    let search = ""
+    let sort_by = "id"
+    let limit: u64 = 0
+    let for_machine = false
+    let to_dir = ""
+    let pos = Vec.new<str>()
+    let title_opt: Option<str> = Option.None
+    let series_opt: Option<str> = Option.None
+    let index_opt: Option<str> = Option.None
+    let comments_opt: Option<str> = Option.None
+
+    let i = 2
+    while i < args.len() {
+        let a = args[i]
+        if a == "--with-library" || a == "--library-path" {
+            if i + 1 < args.len() { lib_path = args[i + 1].clone(); i = i + 2; continue }
+        } else if a == "--search" || a == "-s" {
+            if i + 1 < args.len() { search = args[i + 1].clone(); i = i + 2; continue }
+        } else if a == "--sort-by" {
+            if i + 1 < args.len() { sort_by = args[i + 1].clone(); i = i + 2; continue }
+        } else if a == "--limit" {
+            if i + 1 < args.len() {
+                limit = try { std.num.parse_u64(args[i + 1])? } catch { _ => 0 }
+                i = i + 2
+                continue
+            }
+        } else if a == "--for-machine" {
+            for_machine = true; i = i + 1; continue
+        } else if a == "--to-dir" {
+            if i + 1 < args.len() { to_dir = args[i + 1].clone(); i = i + 2; continue }
+        } else if a == "--title" {
+            if i + 1 < args.len() { title_opt = Option.Some(args[i + 1].clone()); i = i + 2; continue }
+        } else if a == "--series" {
+            if i + 1 < args.len() { series_opt = Option.Some(args[i + 1].clone()); i = i + 2; continue }
+        } else if a == "--index" {
+            if i + 1 < args.len() { index_opt = Option.Some(args[i + 1].clone()); i = i + 2; continue }
+        } else if a == "--comments" {
+            if i + 1 < args.len() { comments_opt = Option.Some(args[i + 1].clone()); i = i + 2; continue }
+        } else {
+            pos.push(a.clone())
+        }
+        i = i + 1
+    }
+
+    try {
+        if sub == "list" {
+            caliblood.calibredb.cmd_list(lib_path, search, sort_by, limit, for_machine)?
+        } else if sub == "search" {
+            let q = if !pos.is_empty() { std.text.join(pos, " ") } else { search }
+            caliblood.calibredb.cmd_search(lib_path, q)?
+        } else if sub == "show_metadata" {
+            if pos.is_empty() {
+                std.sys.Stdio.eprintln("calibredb show_metadata: missing <id>")
+                return ()
+            }
+            let id = try { std.num.parse_u64(pos[0])? } catch { _ => 0 }
+            caliblood.calibredb.cmd_show_metadata(lib_path, id)?
+        } else if sub == "set_metadata" {
+            if pos.is_empty() {
+                std.sys.Stdio.eprintln("calibredb set_metadata: missing <id>")
+                return ()
+            }
+            let id = try { std.num.parse_u64(pos[0])? } catch { _ => 0 }
+            caliblood.calibredb.cmd_set_metadata(lib_path, id, title_opt, series_opt, index_opt, comments_opt)?
+        } else if sub == "list_categories" {
+            caliblood.calibredb.cmd_list_categories(lib_path)?
+        } else if sub == "custom_columns" {
+            caliblood.calibredb.cmd_custom_columns(lib_path)?
+        } else if sub == "saved_searches" {
+            caliblood.calibredb.cmd_saved_searches(lib_path)?
+        } else if sub == "check_library" {
+            caliblood.calibredb.cmd_check_library(lib_path)?
+        } else if sub == "export" {
+            if pos.is_empty() || to_dir.is_empty() {
+                std.sys.Stdio.eprintln("calibredb export: usage: export <id> --to-dir <DIR>")
+                return ()
+            }
+            let id = try { std.num.parse_u64(pos[0])? } catch { _ => 0 }
+            caliblood.calibredb.cmd_export(lib_path, id, to_dir)?
+        } else if sub == "embed_metadata" {
+            if pos.is_empty() {
+                std.sys.Stdio.eprintln("calibredb embed_metadata: missing <id>")
+                return ()
+            }
+            let id = try { std.num.parse_u64(pos[0])? } catch { _ => 0 }
+            caliblood.calibredb.cmd_embed_metadata(lib_path, id)?
+        } else {
+            std.sys.Stdio.eprintln("calibredb: unknown command '$sub'")
+        }
+    } catch {
+        caliblood.calibredb.DbError.SqlFailed { msg } => std.sys.Stdio.eprintln("calibredb SQL error: $msg"),
+        caliblood.calibredb.DbError.Io { msg } => std.sys.Stdio.eprintln("calibredb I/O error: $msg"),
+        caliblood.calibredb.DbError.NotFound { msg } => std.sys.Stdio.eprintln("calibredb not found: $msg"),
+        caliblood.calibredb.DbError.BadArg { msg } => std.sys.Stdio.eprintln("calibredb argument error: $msg"),
+        std.sys.IoError { .. } => std.sys.Stdio.eprintln("calibredb I/O error"),
+    }
+}
+
+pub fn main() needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
+    let args = std.os.args()
+    if args.len() == 0 || args[0] == "-h" || args[0] == "--help" {
+        print_usage()?
+        return ()
+    }
+    let sub = args[0]
+    if sub == "calibredb" {
+        cmd_calibredb(args)?
+    } else if sub == "meta" {
+        cmd_meta(args, 1)?
+    } else if sub == "polish" {
+        cmd_polish(args)?
+    } else if sub == "convert" {
+        cmd_convert(args)?
+    } else if sub == "chapter" {
+        cmd_chapter(args)?
+    } else {
+        cmd_meta(args, 0)?
+    }
+}

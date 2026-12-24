@@ -1,0 +1,348 @@
+namespace caliblood.convert
+
+pub fn epub_to_txt(book: caliblood.epub.Epub) -> str fails { caliblood.epub.EpubError } {
+    let out = std.bytes.Bytes.new()
+    if !book.metadata.title.is_empty() {
+        out.push_str("${book.metadata.title}\n")
+        if !book.metadata.creators.is_empty() {
+            out.push_str("by ${std.text.join(book.metadata.creators, ", ")}\n")
+        }
+        out.push_str("\n")
+    }
+    let i = 0
+    while i < book.chapter_count() {
+        if i > 0 { out.push_str("\n\n---\n\n") }
+        out.push_str(book.chapter_text(i)?)
+        i = i + 1
+    }
+    out.push_byte(10)
+    try { out.to_str()? } catch { std.Malformed { .. } => "" }
+}
+
+pub fn epub_to_markdown(book: caliblood.epub.Epub) -> str fails { caliblood.epub.EpubError } {
+    let out = std.bytes.Bytes.new()
+    if !book.metadata.title.is_empty() {
+        out.push_str("# ${book.metadata.title}\n\n")
+        if !book.metadata.creators.is_empty() {
+            out.push_str("*by ${std.text.join(book.metadata.creators, ", ")}*\n\n")
+        }
+    }
+    let i = 0
+    while i < book.chapter_count() {
+        if i > 0 { out.push_str("\n\n---\n\n") }
+        out.push_str(book.chapter_markdown(i)?)
+        i = i + 1
+    }
+    out.push_byte(10)
+    try { out.to_str()? } catch { std.Malformed { .. } => "" }
+}
+
+pub fn epub_to_html(book: caliblood.epub.Epub) -> str fails { caliblood.epub.EpubError } {
+    let out = std.bytes.Bytes.new()
+    let title = caliblood.xml.escape_xml(book.metadata.title)
+    out.push_str("<!DOCTYPE html>\n<html lang=\"${caliblood.xml.escape_xml(book.metadata.language)}\">\n<head>\n<meta charset=\"utf-8\"/>\n<title>$title</title>\n")
+    out.push_str("<style>body{max-width:44em;margin:2em auto;padding:0 1em;font-family:Georgia,serif;line-height:1.6}h1,h2,h3{font-family:sans-serif}section{margin-top:2.5em;border-top:1px solid #ddd;padding-top:1em}</style>\n")
+    out.push_str("</head>\n<body>\n")
+    if !title.is_empty() {
+        out.push_str("<header><h1>$title</h1>")
+        if !book.metadata.creators.is_empty() {
+            out.push_str("<p><em>${caliblood.xml.escape_xml(std.text.join(book.metadata.creators, ", "))}</em></p>")
+        }
+        out.push_str("</header>\n")
+    }
+    if !book.toc.is_empty() {
+        out.push_str("<nav><h2>Table of Contents</h2><ol>\n")
+        let t = 0
+        while t < book.toc.len() {
+            out.push_str("<li>${caliblood.xml.escape_xml(book.toc[t].label)}</li>\n")
+            t = t + 1
+        }
+        out.push_str("</ol></nav>\n")
+    }
+    let i = 0
+    while i < book.chapter_count() {
+        out.push_str("<section id=\"chapter-$i\">\n")
+        let xhtml = book.chapter_xhtml(i)?
+        let body_start: Option<u64> = try { Option.Some(xhtml.find("<body")?) } catch { NotFound => Option.None }
+        let body_end: Option<u64> = try { Option.Some(xhtml.find("</body>")?) } catch { NotFound => Option.None }
+        if body_start is Option.Some(bs) {
+            let gt: Option<u64> = try { Option.Some(xhtml.find_from(">", bs)?) } catch { NotFound => Option.None }
+            if gt is Option.Some(g) {
+                if body_end is Option.Some(be) {
+                    if be > g + 1 {
+                        out.push_str(xhtml[(g + 1)..be])
+                    }
+                } else {
+                    out.push_str(xhtml[(g + 1)..xhtml.len()])
+                }
+            } else {
+                out.push_str(xhtml)
+            }
+        } else {
+            out.push_str(xhtml)
+        }
+        out.push_str("\n</section>\n")
+        i = i + 1
+    }
+    out.push_str("</body>\n</html>\n")
+    try { out.to_str()? } catch { std.Malformed { .. } => "" }
+}
+
+fn build_epub3_from_chapters(title: str, author: str, chap_titles: Vec<str>, chap_bodies: Vec<str>) -> Vec<u8> {
+    let zb = caliblood.zip.ZipBuilder.new()
+    zb.add_stored("mimetype", std.bytes.of_str("application/epub+zip").view_of())
+
+    let container = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<container version=\"1.0\" xmlns=\"urn:oasis:names:tc:opendocument:xmlns:container\">\n  <rootfiles>\n    <rootfile full-path=\"OEBPS/content.opf\" media-type=\"application/oebps-package+xml\"/>\n  </rootfiles>\n</container>\n"
+    zb.add_deflated("META-INF/container.xml", std.bytes.of_str(container).view_of())
+
+    let opf = std.bytes.Bytes.new()
+    opf.push_str("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<package xmlns=\"http://www.idpf.org/2007/opf\" version=\"3.0\" unique-identifier=\"BookId\">\n")
+    let meta = caliblood.epub.Metadata.empty()
+    meta.title = title.clone()
+    if !author.is_empty() { meta.creators.push(author.clone()) }
+    meta.language = "en"
+    meta.identifier = "urn:uuid:caliblood-generated"
+    opf.push_str("  ${caliblood.epub.build_metadata_xml(meta)}\n")
+    opf.push_str("  <manifest>\n    <item id=\"nav\" href=\"nav.xhtml\" media-type=\"application/xhtml+xml\" properties=\"nav\"/>\n")
+    let i = 0
+    while i < chap_titles.len() {
+        opf.push_str("    <item id=\"ch$i\" href=\"ch$i.xhtml\" media-type=\"application/xhtml+xml\"/>\n")
+        i = i + 1
+    }
+    opf.push_str("  </manifest>\n  <spine>\n")
+    let s = 0
+    while s < chap_titles.len() {
+        opf.push_str("    <itemref idref=\"ch$s\"/>\n")
+        s = s + 1
+    }
+    opf.push_str("  </spine>\n</package>\n")
+    let opf_str = try { opf.to_str()? } catch { std.Malformed { .. } => "" }
+    zb.add_deflated("OEBPS/content.opf", std.bytes.of_str(opf_str).view_of())
+
+    let nav = std.bytes.Bytes.new()
+    nav.push_str("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE html>\n<html xmlns=\"http://www.w3.org/1999/xhtml\" xmlns:epub=\"http://www.idpf.org/2007/ops\">\n<head><title>Contents</title></head>\n<body><nav epub:type=\"toc\"><h1>Table of Contents</h1><ol>\n")
+    let t = 0
+    while t < chap_titles.len() {
+        nav.push_str("<li><a href=\"ch$t.xhtml\">${caliblood.xml.escape_xml(chap_titles[t])}</a></li>\n")
+        t = t + 1
+    }
+    nav.push_str("</ol></nav></body></html>\n")
+    let nav_str = try { nav.to_str()? } catch { std.Malformed { .. } => "" }
+    zb.add_deflated("OEBPS/nav.xhtml", std.bytes.of_str(nav_str).view_of())
+
+    let c = 0
+    while c < chap_titles.len() {
+        let ct = caliblood.xml.escape_xml(chap_titles[c])
+        let xhtml = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE html>\n<html xmlns=\"http://www.w3.org/1999/xhtml\">\n<head><title>$ct</title></head>\n<body>\n${chap_bodies[c]}\n</body>\n</html>\n"
+        zb.add_deflated("OEBPS/ch$c.xhtml", std.bytes.of_str(xhtml).view_of())
+        c = c + 1
+    }
+
+    zb.finish()
+}
+
+pub fn txt_to_epub(title: str, author: str, text: str) -> Vec<u8> {
+    let lines = text.lines()
+    let body = std.bytes.Bytes.new()
+    body.push_str("<h1>${caliblood.xml.escape_xml(title)}</h1>\n")
+    let para = std.bytes.Bytes.new()
+
+    let i = 0
+    while i < lines.len() {
+        let line = lines[i].trim()
+        if line.is_empty() {
+            if para.len() > 0 {
+                let pstr = try { para.to_str()? } catch { std.Malformed { .. } => "" }
+                body.push_str("<p>${caliblood.xml.escape_xml(pstr)}</p>\n")
+                para.clear()
+            }
+        } else {
+            if para.len() > 0 { para.push_byte(32) }
+            para.push_str(line)
+        }
+        i = i + 1
+    }
+    if para.len() > 0 {
+        let pstr = try { para.to_str()? } catch { std.Malformed { .. } => "" }
+        body.push_str("<p>${caliblood.xml.escape_xml(pstr)}</p>\n")
+    }
+
+    let chap_titles = Vec.new<str>()
+    chap_titles.push(title.clone())
+    let chap_bodies = Vec.new<str>()
+    chap_bodies.push(try { body.to_str()? } catch { std.Malformed { .. } => "" })
+    build_epub3_from_chapters(title, author, chap_titles, chap_bodies)
+}
+
+pub fn markdown_to_epub(title: str, author: str, md: str) -> Vec<u8> {
+    let lines = md.lines()
+    let chap_titles = Vec.new<str>()
+    let chap_bodies = Vec.new<str>()
+    let cur_title = title.clone()
+    let cur_body = std.bytes.Bytes.new()
+    let started = false
+
+    let i = 0
+    while i < lines.len() {
+        let line = lines[i].trim()
+        if line.starts_with("# ") {
+            if started {
+                chap_titles.push(cur_title.clone())
+                chap_bodies.push(try { cur_body.to_str()? } catch { std.Malformed { .. } => "" })
+                cur_body.clear()
+            }
+            cur_title = line[2..line.len()].trim()
+            cur_body.push_str("<h1>${caliblood.xml.escape_xml(cur_title)}</h1>\n")
+            started = true
+        } else if line.starts_with("## ") {
+            let h = line[3..line.len()].trim()
+            cur_body.push_str("<h2>${caliblood.xml.escape_xml(h)}</h2>\n")
+            started = true
+        } else if line.starts_with("### ") {
+            let h = line[4..line.len()].trim()
+            cur_body.push_str("<h3>${caliblood.xml.escape_xml(h)}</h3>\n")
+            started = true
+        } else if line.starts_with("- ") {
+            let item = line[2..line.len()].trim()
+            cur_body.push_str("<p>&#8226; ${caliblood.xml.escape_xml(item)}</p>\n")
+            started = true
+        } else if !line.is_empty() {
+            cur_body.push_str("<p>${caliblood.xml.escape_xml(line)}</p>\n")
+            started = true
+        }
+        i = i + 1
+    }
+
+    if started || chap_titles.is_empty() {
+        chap_titles.push(cur_title.clone())
+        chap_bodies.push(try { cur_body.to_str()? } catch { std.Malformed { .. } => "" })
+    }
+
+    build_epub3_from_chapters(title, author, chap_titles, chap_bodies)
+}
+
+fn image_media_type(name: str) -> str {
+    let low = std.text.ascii_lower_str(name)
+    if low.ends_with(".jpg") || low.ends_with(".jpeg") { "image/jpeg" }
+    else if low.ends_with(".png") { "image/png" }
+    else if low.ends_with(".gif") { "image/gif" }
+    else if low.ends_with(".webp") { "image/webp" }
+    else { "" }
+}
+
+pub fn cbz_to_epub(title: str, author: str, move cbz_data: Vec<u8>) -> Vec<u8> fails { caliblood.epub.EpubError } {
+    let cbz = try {
+        caliblood.zip.ZipArchive.open(move cbz_data)?
+    } catch {
+        _ => fail caliblood.epub.EpubError.Zip { msg: "invalid CBZ archive" }
+    }
+
+    let img_names = Vec.new<str>()
+    let i = 0
+    while i < cbz.entries.len() {
+        let n = cbz.entries[i].name
+        if !image_media_type(n).is_empty() && !n.contains("__MACOSX/") {
+            img_names.push(n.clone())
+        }
+        i = i + 1
+    }
+    img_names.sort()
+
+    let zb = caliblood.zip.ZipBuilder.new()
+    zb.add_stored("mimetype", std.bytes.of_str("application/epub+zip").view_of())
+
+    let container = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<container version=\"1.0\" xmlns=\"urn:oasis:names:tc:opendocument:xmlns:container\">\n  <rootfiles>\n    <rootfile full-path=\"OEBPS/content.opf\" media-type=\"application/oebps-package+xml\"/>\n  </rootfiles>\n</container>\n"
+    zb.add_deflated("META-INF/container.xml", std.bytes.of_str(container).view_of())
+
+    let opf = std.bytes.Bytes.new()
+    opf.push_str("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<package xmlns=\"http://www.idpf.org/2007/opf\" version=\"3.0\" unique-identifier=\"BookId\">\n")
+    let meta = caliblood.epub.Metadata.empty()
+    meta.title = title.clone()
+    if !author.is_empty() { meta.creators.push(author.clone()) }
+    meta.language = "en"
+    meta.identifier = "urn:uuid:caliblood-cbz"
+    if !img_names.is_empty() { meta.cover_id = "img0" }
+    opf.push_str("  ${caliblood.epub.build_metadata_xml(meta)}\n")
+    opf.push_str("  <manifest>\n    <item id=\"nav\" href=\"nav.xhtml\" media-type=\"application/xhtml+xml\" properties=\"nav\"/>\n")
+
+    let m = 0
+    while m < img_names.len() {
+        let mt = image_media_type(img_names[m])
+        let ext = if mt == "image/png" { "png" } else if mt == "image/gif" { "gif" } else if mt == "image/webp" { "webp" } else { "jpg" }
+        let props = if m == 0 { " properties=\"cover-image\"" } else { "" }
+        opf.push_str("    <item id=\"img$m\" href=\"images/page$m.$ext\" media-type=\"$mt\"$props/>\n")
+        opf.push_str("    <item id=\"p$m\" href=\"page$m.xhtml\" media-type=\"application/xhtml+xml\"/>\n")
+        m = m + 1
+    }
+    opf.push_str("  </manifest>\n  <spine>\n")
+    let s = 0
+    while s < img_names.len() {
+        opf.push_str("    <itemref idref=\"p$s\"/>\n")
+        s = s + 1
+    }
+    opf.push_str("  </spine>\n</package>\n")
+    let opf_str = try { opf.to_str()? } catch { std.Malformed { .. } => "" }
+    zb.add_deflated("OEBPS/content.opf", std.bytes.of_str(opf_str).view_of())
+
+    let nav = std.bytes.Bytes.new()
+    nav.push_str("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE html>\n<html xmlns=\"http://www.w3.org/1999/xhtml\" xmlns:epub=\"http://www.idpf.org/2007/ops\">\n<head><title>Contents</title></head>\n<body><nav epub:type=\"toc\"><h1>Pages</h1><ol>\n")
+    let t = 0
+    while t < img_names.len() {
+        nav.push_str("<li><a href=\"page$t.xhtml\">Page ${t + 1}</a></li>\n")
+        t = t + 1
+    }
+    nav.push_str("</ol></nav></body></html>\n")
+    let nav_str = try { nav.to_str()? } catch { std.Malformed { .. } => "" }
+    zb.add_deflated("OEBPS/nav.xhtml", std.bytes.of_str(nav_str).view_of())
+
+    let p = 0
+    while p < img_names.len() {
+        let orig_name = img_names[p]
+        let mt = image_media_type(orig_name)
+        let ext = if mt == "image/png" { "png" } else if mt == "image/gif" { "gif" } else if mt == "image/webp" { "webp" } else { "jpg" }
+        let img_bytes = caliblood.epub.read_bytes(cbz, orig_name)?
+        zb.add_stored("OEBPS/images/page$p.$ext", img_bytes.view_of())
+
+        let xhtml = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE html>\n<html xmlns=\"http://www.w3.org/1999/xhtml\">\n<head><title>Page ${p + 1}</title></head>\n<body style=\"margin:0;text-align:center;\"><img src=\"images/page$p.$ext\" alt=\"Page ${p + 1}\" style=\"max-width:100%;height:auto;\"/></body>\n</html>\n"
+        zb.add_deflated("OEBPS/page$p.xhtml", std.bytes.of_str(xhtml).view_of())
+        p = p + 1
+    }
+
+    zb.finish()
+}
+
+test "cbz_to_epub roundtrip" {
+    let zb = caliblood.zip.ZipBuilder.new()
+    zb.add_stored("02.png", std.bytes.of_str("PNGDATA2").view_of())
+    zb.add_stored("01.jpg", std.bytes.of_str("JPGDATA1").view_of())
+    zb.add_stored("notes.txt", std.bytes.of_str("ignore me").view_of())
+    let epub_bytes = cbz_to_epub("Comic Test", "Artist", zb.finish())?
+    let book = caliblood.epub.Epub.open(move epub_bytes)?
+    assert book.metadata.title == "Comic Test"
+    assert book.chapter_count() == 2
+    assert book.toc.len() == 2
+    assert book.metadata.cover_href == "OEBPS/images/page0.jpg"
+}
+
+test "txt and markdown to epub roundtrip" {
+    let txt_epub = txt_to_epub("My Book", "Jane Doe", "First paragraph.\n\nSecond paragraph.")
+    let book1 = caliblood.epub.Epub.open(move txt_epub)?
+    assert book1.metadata.title == "My Book"
+    assert book1.metadata.creators[0] == "Jane Doe"
+    assert book1.chapter_count() == 1
+    let plain = epub_to_txt(book1)?
+    assert plain.contains("First paragraph.")
+    assert plain.contains("Second paragraph.")
+
+    let md = "# Chapter One\nHello world.\n\n# Chapter Two\nSecond chapter."
+    let md_epub = markdown_to_epub("MD Book", "Author", md)
+    let book2 = caliblood.epub.Epub.open(move md_epub)?
+    assert book2.chapter_count() == 2
+    assert book2.toc.len() == 2
+    assert book2.toc[1].label == "Chapter Two"
+    let html = epub_to_html(book2)?
+    assert html.contains("<h1>Chapter One</h1>")
+    assert html.contains("<h1>Chapter Two</h1>")
+    let out_md = epub_to_markdown(book2)?
+    assert out_md.contains("# Chapter Two")
+}

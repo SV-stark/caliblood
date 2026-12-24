@@ -1,0 +1,5 @@
+Package {
+    name: "caliblood"
+    version: "0.1.0"
+    entry: "caliblood.main"
+}

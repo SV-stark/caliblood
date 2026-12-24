@@ -1,0 +1,17 @@
+# Changelog
+
+All notable changes to **`caliblood`** will be documented in this file.
+
+## [0.1.0] - 2026-12-24
+
+### Added
+- **Pure-Blood ZIP engine** (`zip.blood`) — `STORE` (0) and `DEFLATE` (8) reader/writer using `std.compress.deflate` and `std.hash.crc32`, with EOCD search and Zip-builder helpers.
+- **XML/XHTML parser** (`xml.blood`) — lightweight parser handling comments, CDATA, processing instructions, declarations, namespaces, attributes, entity decoding (`&amp;`, `&lt;`, `&gt;`, `&quot;`, `&apos;`, `&nbsp;`, numeric/hex entities), XML escaping, smart punctuation, and `xhtml_to_text` / `xhtml_to_markdown`.
+- **EPUB 2/3 engine** (`epub.blood`) — full OPF metadata read/write (including `calibre:*` fields, `opf:scheme="ISBN"` and `ISBN:` / `urn:isbn:` prefixes, EPUB 3 `belongs-to-collection` / `group-position`), TOC parsing (`nav.xhtml` and `toc.ncx`), cover extraction/replacement, EPUB 2 → 3 upgrade, smart punctuation, and `--remove-unused` orphan cleanup.
+- **Conversions** (`convert.blood`) — `EPUB ↔ TXT`, `EPUB ↔ Markdown`, `EPUB → HTML`, and `CBZ → EPUB 3`.
+- **Calibre library CLI** (`calibredb.blood`) — `list` (with `--search`, `--sort-by`, `--limit`, `--for-machine`), `search`, `show_metadata`, `set_metadata`, `list_categories`, `custom_columns`, `saved_searches`, `check_library`, `export`, and `embed_metadata`.
+- **Unified CLI** (`main.blood`) — `calibredb`, `meta`, `polish`, `convert`, `chapter`, and shorthand `<file.epub>`.
+- **Unit tests** — 9/9 passing across `zip`, `xml`, `epub`, `convert`, and `calibredb`.
+- **Verified** against real-world *Alice in Wonderland* EPUB2/EPUB3 files and a live Calibre `metadata.db` library.
+- **Benchmarked** against `ebook-rs` 0.23.1 release binary (~0.88 MB binary, 2.3×–4.8× faster wall-clock conversions).
+- Renamed project from `blood_epub` to **`caliblood`**.

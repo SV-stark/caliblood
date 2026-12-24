@@ -1,0 +1,875 @@
+namespace caliblood.epub
+
+pub enum EpubError {
+    Zip { msg: str }
+    InvalidMimetype { actual: str }
+    MissingContainer
+    MissingOpfPath
+    MissingEntry { path: str }
+    InvalidXml { msg: str }
+}
+
+pub struct Metadata {
+    pub title: str
+    pub title_sort: str
+    pub creators: Vec<str>
+    pub author_sort: str
+    pub language: str
+    pub identifier: str
+    pub isbn: str
+    pub publisher: str
+    pub pubdate: str
+    pub description: str
+    pub rights: str
+    pub subjects: Vec<str>
+    pub series: str
+    pub series_index: str
+    pub rating: str
+    pub cover_id: str
+    pub cover_href: str
+}
+
+pub fn Metadata.empty() -> Metadata {
+    Metadata {
+        title: "",
+        title_sort: "",
+        creators: Vec.new<str>(),
+        author_sort: "",
+        language: "",
+        identifier: "",
+        isbn: "",
+        publisher: "",
+        pubdate: "",
+        description: "",
+        rights: "",
+        subjects: Vec.new<str>(),
+        series: "",
+        series_index: "",
+        rating: "",
+        cover_id: "",
+        cover_href: "",
+    }
+}
+
+pub struct MetaPatch {
+    pub title: Option<str>
+    pub title_sort: Option<str>
+    pub creators: Option<Vec<str>>
+    pub author_sort: Option<str>
+    pub language: Option<str>
+    pub isbn: Option<str>
+    pub publisher: Option<str>
+    pub pubdate: Option<str>
+    pub description: Option<str>
+    pub rights: Option<str>
+    pub subjects: Option<Vec<str>>
+    pub series: Option<str>
+    pub series_index: Option<str>
+    pub rating: Option<str>
+}
+
+pub fn MetaPatch.empty() -> MetaPatch {
+    MetaPatch {
+        title: Option.None,
+        title_sort: Option.None,
+        creators: Option.None,
+        author_sort: Option.None,
+        language: Option.None,
+        isbn: Option.None,
+        publisher: Option.None,
+        pubdate: Option.None,
+        description: Option.None,
+        rights: Option.None,
+        subjects: Option.None,
+        series: Option.None,
+        series_index: Option.None,
+        rating: Option.None,
+    }
+}
+
+pub struct ManifestItem {
+    pub id: str
+    pub href: str
+    pub media_type: str
+    pub properties: str
+}
+
+pub struct TocEntry {
+    pub label: str
+    pub href: str
+}
+
+pub struct Epub {
+    pub archive: caliblood.zip.ZipArchive
+    pub opf_path: str
+    pub opf_dir: str
+    pub version: str
+    pub metadata: Metadata
+    pub manifest: Vec<ManifestItem>
+    pub spine: Vec<str>
+    pub toc: Vec<TocEntry>
+}
+
+fn map_zip_err(move e: caliblood.zip.ZipError) -> EpubError {
+    match e {
+        caliblood.zip.ZipError.BadFormat { msg } => EpubError.Zip { msg: msg },
+        caliblood.zip.ZipError.Truncated { at } => EpubError.Zip { msg: "truncated ZIP at byte $at" },
+        caliblood.zip.ZipError.UnsupportedMethod { method } => EpubError.Zip { msg: "unsupported ZIP compression method $method" },
+        caliblood.zip.ZipError.DecompressFailed { msg } => EpubError.Zip { msg: msg },
+        caliblood.zip.ZipError.CrcMismatch { name, expected: _, actual: _ } => EpubError.Zip { msg: "CRC-32 mismatch for $name" },
+        caliblood.zip.ZipError.EntryNotFound { name } => EpubError.MissingEntry { path: name },
+    }
+}
+
+pub fn read_text(archive: caliblood.zip.ZipArchive, path: str) -> str fails { EpubError } {
+    try {
+        archive.read_entry_text(path)?
+    } catch {
+        e => fail map_zip_err(e)
+    }
+}
+
+pub fn read_bytes(archive: caliblood.zip.ZipArchive, path: str) -> Vec<u8> fails { EpubError } {
+    try {
+        archive.read_entry(path)?
+    } catch {
+        e => fail map_zip_err(e)
+    }
+}
+
+pub fn dir_of(path: str) -> str {
+    let last = -1
+    let i = 0
+    while i < path.len() {
+        if path.byte(i) == 47 { // '/'
+            last = i.to_i64()
+        }
+        i = i + 1
+    }
+    if last < 0 { "" } else { path[0..last.to_u64()].clone() }
+}
+
+pub fn resolve_href(base_dir: str, href: str) -> str {
+    let clean = try {
+        let pos = href.find("#")?
+        href[0..pos].clone()
+    } catch {
+        NotFound => href.clone()
+    }
+    if base_dir.is_empty() {
+        return clean
+    }
+    let joined = "$base_dir/$clean"
+    let parts = joined.split("/")
+    let stack = Vec.new<str>()
+    let i = 0
+    while i < parts.len() {
+        let p = parts[i]
+        if p.is_empty() || p == "." {
+            // skip
+        } else if p == ".." {
+            if !stack.is_empty() {
+                let _ = try { let _ = stack.pop()?; () } catch { NotFound => () }
+            }
+        } else {
+            stack.push(p.clone())
+        }
+        i = i + 1
+    }
+    std.text.join(stack, "/")
+}
+
+fn find_opf_path(container_xml: str) -> str fails { EpubError } {
+    let events = caliblood.xml.parse(container_xml)
+    let i = 0
+    while i < events.len() {
+        if events[i] is caliblood.xml.XmlEvent.StartElement { name, attrs, self_closing: _ } {
+            if caliblood.xml.local_name(name) == "rootfile" {
+                if caliblood.xml.get_attr(attrs, "full-path") is Option.Some(fp) {
+                    return fp
+                }
+            }
+        }
+        i = i + 1
+    }
+    fail EpubError.MissingOpfPath
+}
+
+fn parse_nav_toc(nav_xml: str, nav_dir: str) -> Vec<TocEntry> {
+    let events = caliblood.xml.parse(nav_xml)
+    let toc = Vec.new<TocEntry>()
+    let in_nav = false
+    let nav_depth: i64 = 0
+    let in_a = false
+    let cur_href = ""
+    let cur_label = ""
+
+    let i = 0
+    while i < events.len() {
+        match events[i] {
+            caliblood.xml.XmlEvent.StartElement { name, attrs, self_closing } => {
+                let ln = caliblood.xml.local_name(name)
+                if ln == "nav" && !in_nav {
+                    in_nav = true
+                    nav_depth = 1
+                } else if in_nav && ln == "nav" && !self_closing {
+                    nav_depth = nav_depth + 1
+                } else if in_nav && ln == "a" {
+                    in_a = true
+                    cur_href = match caliblood.xml.get_attr(attrs, "href") {
+                        Option.Some(h) => resolve_href(nav_dir, h),
+                        Option.None => "",
+                    }
+                    cur_label = ""
+                }
+            }
+            caliblood.xml.XmlEvent.EndElement { name } => {
+                let ln = caliblood.xml.local_name(name)
+                if in_a && ln == "a" {
+                    let lbl = cur_label.trim()
+                    if !lbl.is_empty() && !cur_href.is_empty() {
+                        toc.push(TocEntry { label: move lbl, href: cur_href.clone() })
+                    }
+                    in_a = false
+                } else if in_nav && ln == "nav" {
+                    nav_depth = nav_depth - 1
+                    if nav_depth <= 0 {
+                        in_nav = false
+                    }
+                }
+            }
+            caliblood.xml.XmlEvent.Text { text } => {
+                if in_a {
+                    cur_label.push(text)
+                }
+            }
+        }
+        i = i + 1
+    }
+    toc
+}
+
+fn parse_ncx_toc(ncx_xml: str, ncx_dir: str) -> Vec<TocEntry> {
+    let events = caliblood.xml.parse(ncx_xml)
+    let toc = Vec.new<TocEntry>()
+    let in_nav_label = false
+    let in_text = false
+    let cur_label = ""
+
+    let i = 0
+    while i < events.len() {
+        match events[i] {
+            caliblood.xml.XmlEvent.StartElement { name, attrs, self_closing: _ } => {
+                let ln = caliblood.xml.local_name(name)
+                if ln == "navLabel" {
+                    in_nav_label = true
+                    cur_label = ""
+                } else if in_nav_label && ln == "text" {
+                    in_text = true
+                } else if ln == "content" {
+                    if caliblood.xml.get_attr(attrs, "src") is Option.Some(src) {
+                        let lbl = cur_label.trim()
+                        if !lbl.is_empty() {
+                            toc.push(TocEntry { label: move lbl, href: resolve_href(ncx_dir, src) })
+                        }
+                        cur_label = ""
+                    }
+                }
+            }
+            caliblood.xml.XmlEvent.EndElement { name } => {
+                let ln = caliblood.xml.local_name(name)
+                if ln == "text" {
+                    in_text = false
+                } else if ln == "navLabel" {
+                    in_nav_label = false
+                }
+            }
+            caliblood.xml.XmlEvent.Text { text } => {
+                if in_text {
+                    cur_label.push(text)
+                }
+            }
+        }
+        i = i + 1
+    }
+    toc
+}
+
+pub fn Epub.open(move data: Vec<u8>) -> Epub fails { EpubError } {
+    let archive = try {
+        caliblood.zip.ZipArchive.open(move data)?
+    } catch {
+        e => fail map_zip_err(e)
+    }
+
+    let mt = read_text(archive, "mimetype")?.trim()
+    if mt != "application/epub+zip" {
+        fail EpubError.InvalidMimetype { actual: mt }
+    }
+
+    let container_xml = read_text(archive, "META-INF/container.xml")?
+    let opf_path = find_opf_path(container_xml)?
+    let opf_dir = dir_of(opf_path)
+    let opf_xml = read_text(archive, opf_path)?
+
+    let events = caliblood.xml.parse(opf_xml)
+    let version = ""
+    let meta = Metadata.empty()
+    let manifest = Vec.new<ManifestItem>()
+    let spine_ids = Vec.new<str>()
+
+    let in_metadata = false
+    let cur_meta_tag = ""
+    let cur_meta_text = ""
+    let cur_meta_prop = ""
+    let cur_meta_scheme = ""
+
+    let i = 0
+    while i < events.len() {
+        match events[i] {
+            caliblood.xml.XmlEvent.StartElement { name, attrs, self_closing } => {
+                let ln = caliblood.xml.local_name(name)
+                if ln == "package" {
+                    if caliblood.xml.get_attr(attrs, "version") is Option.Some(v) {
+                        version = v
+                    }
+                } else if ln == "metadata" {
+                    in_metadata = true
+                } else if in_metadata && ln == "meta" {
+                    // EPUB 2 / Calibre style <meta name="..." content="..."/>
+                    if caliblood.xml.get_attr(attrs, "name") is Option.Some(mn) {
+                        let mc = caliblood.xml.get_attr(attrs, "content") ?? ""
+                        if mn == "calibre:series" && meta.series.is_empty() {
+                            meta.series = mc
+                        } else if mn == "calibre:series_index" && meta.series_index.is_empty() {
+                            meta.series_index = mc
+                        } else if mn == "calibre:title_sort" && meta.title_sort.is_empty() {
+                            meta.title_sort = mc
+                        } else if mn == "calibre:author_sort" && meta.author_sort.is_empty() {
+                            meta.author_sort = mc
+                        } else if mn == "calibre:rating" && meta.rating.is_empty() {
+                            meta.rating = mc
+                        } else if mn == "cover" && meta.cover_id.is_empty() {
+                            meta.cover_id = mc
+                        }
+                    } else if caliblood.xml.get_attr(attrs, "property") is Option.Some(prop) {
+                        cur_meta_tag = "meta"
+                        cur_meta_prop = prop
+                        cur_meta_text = ""
+                    }
+                } else if in_metadata {
+                    cur_meta_tag = ln.clone()
+                    cur_meta_prop = ""
+                    cur_meta_scheme = match caliblood.xml.get_attr(attrs, "opf:scheme") {
+                        Option.Some(s) => s,
+                        Option.None => caliblood.xml.get_attr(attrs, "scheme") ?? "",
+                    }
+                    if ln == "creator" {
+                        if caliblood.xml.get_attr(attrs, "file-as") is Option.Some(fa) {
+                            if meta.author_sort.is_empty() { meta.author_sort = fa }
+                        }
+                    }
+                    cur_meta_text = ""
+                } else if ln == "item" {
+                    let id = caliblood.xml.get_attr(attrs, "id") ?? ""
+                    let href = caliblood.xml.get_attr(attrs, "href") ?? ""
+                    let media_type = caliblood.xml.get_attr(attrs, "media-type") ?? ""
+                    let properties = caliblood.xml.get_attr(attrs, "properties") ?? ""
+                    if !id.is_empty() && !href.is_empty() {
+                        if properties.contains("cover-image") && meta.cover_id.is_empty() {
+                            meta.cover_id = id.clone()
+                        }
+                        manifest.push(ManifestItem {
+                            id: move id,
+                            href: move href,
+                            media_type: move media_type,
+                            properties: move properties,
+                        })
+                    }
+                } else if ln == "itemref" {
+                    if caliblood.xml.get_attr(attrs, "idref") is Option.Some(idref) {
+                        spine_ids.push(move idref)
+                    }
+                }
+                if in_metadata && self_closing && ln != "metadata" {
+                    cur_meta_tag = ""
+                    cur_meta_text = ""
+                    cur_meta_prop = ""
+                }
+            }
+            caliblood.xml.XmlEvent.EndElement { name } => {
+                let ln = caliblood.xml.local_name(name)
+                if ln == "metadata" {
+                    in_metadata = false
+                } else if in_metadata && ln == cur_meta_tag {
+                    let val = cur_meta_text.trim()
+                    if !val.is_empty() {
+                        if ln == "meta" {
+                            if cur_meta_prop == "belongs-to-collection" && meta.series.is_empty() {
+                                meta.series = val
+                            } else if cur_meta_prop == "group-position" && meta.series_index.is_empty() {
+                                meta.series_index = val
+                            } else if cur_meta_prop == "file-as" && meta.title_sort.is_empty() {
+                                meta.title_sort = val
+                            }
+                        } else if ln == "title" && meta.title.is_empty() {
+                            meta.title = val
+                        } else if ln == "creator" {
+                            meta.creators.push(val)
+                        } else if ln == "language" && meta.language.is_empty() {
+                            meta.language = val
+                        } else if ln == "identifier" {
+                            let scheme_low = std.text.ascii_lower_str(cur_meta_scheme)
+                            let val_low = std.text.ascii_lower_str(val)
+                            if scheme_low == "isbn" || val_low.starts_with("urn:isbn:") {
+                                if meta.isbn.is_empty() { meta.isbn = val.clone() }
+                            } else if val_low.starts_with("isbn:") {
+                                if meta.isbn.is_empty() { meta.isbn = val[5..val.len()].trim() }
+                            }
+                            if meta.identifier.is_empty() {
+                                meta.identifier = val
+                            }
+                        } else if ln == "publisher" && meta.publisher.is_empty() {
+                            meta.publisher = val
+                        } else if ln == "date" && meta.pubdate.is_empty() {
+                            meta.pubdate = val
+                        } else if ln == "description" && meta.description.is_empty() {
+                            meta.description = val
+                        } else if ln == "rights" && meta.rights.is_empty() {
+                            meta.rights = val
+                        } else if ln == "subject" {
+                            meta.subjects.push(val)
+                        }
+                    }
+                    cur_meta_tag = ""
+                    cur_meta_text = ""
+                    cur_meta_prop = ""
+                    cur_meta_scheme = ""
+                }
+            }
+            caliblood.xml.XmlEvent.Text { text } => {
+                if in_metadata && !cur_meta_tag.is_empty() {
+                    cur_meta_text.push(text)
+                }
+            }
+        }
+        i = i + 1
+    }
+
+    // Resolve cover href from cover_id
+    if !meta.cover_id.is_empty() {
+        let m = 0
+        while m < manifest.len() {
+            if manifest[m].id == meta.cover_id {
+                meta.cover_href = resolve_href(opf_dir, manifest[m].href)
+                break
+            }
+            m = m + 1
+        }
+    }
+
+    // Resolve spine IDs -> archive paths via manifest
+    let spine = Vec.new<str>()
+    let s = 0
+    while s < spine_ids.len() {
+        let idref = spine_ids[s]
+        let m = 0
+        while m < manifest.len() {
+            if manifest[m].id == idref {
+                spine.push(resolve_href(opf_dir, manifest[m].href))
+                break
+            }
+            m = m + 1
+        }
+        s = s + 1
+    }
+
+    // Parse TOC (prefer EPUB 3 nav, fallback to EPUB 2 NCX)
+    let toc = Vec.new<TocEntry>()
+    let nav_href = ""
+    let ncx_href = ""
+    let m = 0
+    while m < manifest.len() {
+        let item = manifest[m]
+        if item.properties.contains("nav") && nav_href.is_empty() {
+            nav_href = resolve_href(opf_dir, item.href)
+        }
+        if item.media_type == "application/x-dtbncx+xml" && ncx_href.is_empty() {
+            ncx_href = resolve_href(opf_dir, item.href)
+        }
+        m = m + 1
+    }
+    if !nav_href.is_empty() {
+        let nav_xml = try { read_text(archive, nav_href)? } catch { _ => "" }
+        if !nav_xml.is_empty() {
+            toc = parse_nav_toc(nav_xml, dir_of(nav_href))
+        }
+    }
+    if toc.is_empty() && !ncx_href.is_empty() {
+        let ncx_xml = try { read_text(archive, ncx_href)? } catch { _ => "" }
+        if !ncx_xml.is_empty() {
+            toc = parse_ncx_toc(ncx_xml, dir_of(ncx_href))
+        }
+    }
+
+    Epub {
+        archive: move archive,
+        opf_path: move opf_path,
+        opf_dir: move opf_dir,
+        version: move version,
+        metadata: move meta,
+        manifest: move manifest,
+        spine: move spine,
+        toc: move toc,
+    }
+}
+
+pub fn Epub.chapter_count(book: Epub) -> u64 {
+    book.spine.len()
+}
+
+pub fn Epub.chapter_xhtml(book: Epub, index: u64) -> str fails { EpubError } {
+    if index >= book.spine.len() {
+        fail EpubError.MissingEntry { path: "chapter index $index out of range" }
+    }
+    read_text(book.archive, book.spine[index])?
+}
+
+pub fn Epub.chapter_text(book: Epub, index: u64) -> str fails { EpubError } {
+    let xhtml = book.chapter_xhtml(index)?
+    caliblood.xml.xhtml_to_text(xhtml)
+}
+
+pub fn Epub.chapter_markdown(book: Epub, index: u64) -> str fails { EpubError } {
+    let xhtml = book.chapter_xhtml(index)?
+    caliblood.xml.xhtml_to_markdown(xhtml)
+}
+
+pub fn Epub.extract_cover(book: Epub) -> Option<Vec<u8>> {
+    if book.metadata.cover_href.is_empty() {
+        return Option.None
+    }
+    try {
+        Option.Some(read_bytes(book.archive, book.metadata.cover_href)?)
+    } catch {
+        _ => Option.None
+    }
+}
+
+pub fn apply_meta_patch(orig: Metadata, move patch: MetaPatch) -> Metadata {
+    let title = match patch.title { Option.Some(v) => v, Option.None => orig.title.clone() }
+    let title_sort = match patch.title_sort { Option.Some(v) => v, Option.None => orig.title_sort.clone() }
+    let creators = match patch.creators {
+        Option.Some(vs) => vs,
+        Option.None => {
+            let cs = Vec.new<str>()
+            let i = 0
+            while i < orig.creators.len() { cs.push(orig.creators[i].clone()); i = i + 1 }
+            cs
+        }
+    }
+    let author_sort = match patch.author_sort { Option.Some(v) => v, Option.None => orig.author_sort.clone() }
+    let language = match patch.language { Option.Some(v) => v, Option.None => orig.language.clone() }
+    let isbn = match patch.isbn { Option.Some(v) => v, Option.None => orig.isbn.clone() }
+    let publisher = match patch.publisher { Option.Some(v) => v, Option.None => orig.publisher.clone() }
+    let pubdate = match patch.pubdate { Option.Some(v) => v, Option.None => orig.pubdate.clone() }
+    let description = match patch.description { Option.Some(v) => v, Option.None => orig.description.clone() }
+    let rights = match patch.rights { Option.Some(v) => v, Option.None => orig.rights.clone() }
+    let subjects = match patch.subjects {
+        Option.Some(vs) => vs,
+        Option.None => {
+            let ss = Vec.new<str>()
+            let i = 0
+            while i < orig.subjects.len() { ss.push(orig.subjects[i].clone()); i = i + 1 }
+            ss
+        }
+    }
+    let series = match patch.series { Option.Some(v) => v, Option.None => orig.series.clone() }
+    let series_index = match patch.series_index { Option.Some(v) => v, Option.None => orig.series_index.clone() }
+    let rating = match patch.rating { Option.Some(v) => v, Option.None => orig.rating.clone() }
+
+    Metadata {
+        title: move title,
+        title_sort: move title_sort,
+        creators: move creators,
+        author_sort: move author_sort,
+        language: move language,
+        identifier: orig.identifier.clone(),
+        isbn: move isbn,
+        publisher: move publisher,
+        pubdate: move pubdate,
+        description: move description,
+        rights: move rights,
+        subjects: move subjects,
+        series: move series,
+        series_index: move series_index,
+        rating: move rating,
+        cover_id: orig.cover_id.clone(),
+        cover_href: orig.cover_href.clone(),
+    }
+}
+
+pub fn build_metadata_xml(m: Metadata) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_str("<metadata xmlns:dc=\"http://purl.org/dc/elements/1.1/\" xmlns:opf=\"http://www.idpf.org/2007/opf\">\n")
+    if !m.title.is_empty() {
+        out.push_str("    <dc:title>${caliblood.xml.escape_xml(m.title)}</dc:title>\n")
+    }
+    let i = 0
+    while i < m.creators.len() {
+        let c = caliblood.xml.escape_xml(m.creators[i])
+        if !m.author_sort.is_empty() && i == 0 {
+            out.push_str("    <dc:creator opf:file-as=\"${caliblood.xml.escape_xml(m.author_sort)}\">$c</dc:creator>\n")
+        } else {
+            out.push_str("    <dc:creator>$c</dc:creator>\n")
+        }
+        i = i + 1
+    }
+    if !m.language.is_empty() {
+        out.push_str("    <dc:language>${caliblood.xml.escape_xml(m.language)}</dc:language>\n")
+    }
+    if !m.identifier.is_empty() {
+        out.push_str("    <dc:identifier id=\"BookId\">${caliblood.xml.escape_xml(m.identifier)}</dc:identifier>\n")
+    }
+    if !m.isbn.is_empty() && m.isbn != m.identifier {
+        out.push_str("    <dc:identifier opf:scheme=\"ISBN\">${caliblood.xml.escape_xml(m.isbn)}</dc:identifier>\n")
+    }
+    if !m.publisher.is_empty() {
+        out.push_str("    <dc:publisher>${caliblood.xml.escape_xml(m.publisher)}</dc:publisher>\n")
+    }
+    if !m.pubdate.is_empty() {
+        out.push_str("    <dc:date>${caliblood.xml.escape_xml(m.pubdate)}</dc:date>\n")
+    }
+    if !m.description.is_empty() {
+        out.push_str("    <dc:description>${caliblood.xml.escape_xml(m.description)}</dc:description>\n")
+    }
+    if !m.rights.is_empty() {
+        out.push_str("    <dc:rights>${caliblood.xml.escape_xml(m.rights)}</dc:rights>\n")
+    }
+    let j = 0
+    while j < m.subjects.len() {
+        out.push_str("    <dc:subject>${caliblood.xml.escape_xml(m.subjects[j])}</dc:subject>\n")
+        j = j + 1
+    }
+    if !m.title_sort.is_empty() {
+        out.push_str("    <meta name=\"calibre:title_sort\" content=\"${caliblood.xml.escape_xml(m.title_sort)}\"/>\n")
+    }
+    if !m.author_sort.is_empty() {
+        out.push_str("    <meta name=\"calibre:author_sort\" content=\"${caliblood.xml.escape_xml(m.author_sort)}\"/>\n")
+    }
+    if !m.series.is_empty() {
+        out.push_str("    <meta name=\"calibre:series\" content=\"${caliblood.xml.escape_xml(m.series)}\"/>\n")
+    }
+    if !m.series_index.is_empty() {
+        out.push_str("    <meta name=\"calibre:series_index\" content=\"${caliblood.xml.escape_xml(m.series_index)}\"/>\n")
+    }
+    if !m.rating.is_empty() {
+        out.push_str("    <meta name=\"calibre:rating\" content=\"${caliblood.xml.escape_xml(m.rating)}\"/>\n")
+    }
+    if !m.cover_id.is_empty() {
+        out.push_str("    <meta name=\"cover\" content=\"${caliblood.xml.escape_xml(m.cover_id)}\"/>\n")
+    }
+    out.push_str("  </metadata>")
+    try { out.to_str()? } catch { std.Malformed { .. } => "" }
+}
+
+pub fn replace_opf_metadata(opf_xml: str, new_meta: Metadata, upgrade_epub3: bool) -> str {
+    let xml = opf_xml.clone()
+    if upgrade_epub3 {
+        xml = xml.replace("version=\"2.0\"", "version=\"3.0\"")
+    }
+    let meta_block = build_metadata_xml(new_meta)
+    let start_pos: Option<u64> = try { Option.Some(xml.find("<metadata")?) } catch { NotFound => Option.None }
+    let end_pos: Option<u64> = try { Option.Some(xml.find("</metadata>")?) } catch { NotFound => Option.None }
+    if start_pos is Option.Some(s) {
+        if end_pos is Option.Some(e) {
+            if e >= s {
+                let prefix = xml[0..s]
+                let suffix = xml[(e + 11)..xml.len()]
+                return "$prefix$meta_block$suffix"
+            }
+        }
+    }
+    xml
+}
+
+pub fn Epub.save_with_updates(
+    book: Epub,
+    move patch: MetaPatch,
+    new_cover: Option<Vec<u8>>,
+    upgrade_epub3: bool,
+    smarten: bool,
+) -> Vec<u8> fails { EpubError } {
+    book.save_polished(move patch, new_cover, upgrade_epub3, smarten, false)?
+}
+
+fn is_referenced(haystack_parts: Vec<str>, filename: str) -> bool {
+    let i = 0
+    while i < haystack_parts.len() {
+        if haystack_parts[i].contains(filename) {
+            return true
+        }
+        i = i + 1
+    }
+    false
+}
+
+fn basename_of(path: str) -> str {
+    let last = -1
+    let i = 0
+    while i < path.len() {
+        if path.byte(i) == 47 { last = i.to_i64() }
+        i = i + 1
+    }
+    if last < 0 { path.clone() } else { path[(last.to_u64() + 1)..path.len()].clone() }
+}
+
+pub fn Epub.save_polished(
+    book: Epub,
+    move patch: MetaPatch,
+    new_cover: Option<Vec<u8>>,
+    upgrade_epub3: bool,
+    smarten: bool,
+    remove_unused: bool,
+) -> Vec<u8> fails { EpubError } {
+    let updated_meta = apply_meta_patch(book.metadata, move patch)
+    let opf_xml = read_text(book.archive, book.opf_path)?
+    let new_opf = replace_opf_metadata(opf_xml, updated_meta, upgrade_epub3)
+
+    // Preload chapter/css/opf text when removing unused archive files
+    let refs = Vec.new<str>()
+    if remove_unused {
+        refs.push(new_opf.clone())
+        let r = 0
+        while r < book.archive.entries.len() {
+            let rn = book.archive.entries[r].name
+            if rn.ends_with(".xhtml") || rn.ends_with(".html") || rn.ends_with(".css") || rn.ends_with(".ncx") {
+                let txt = try { read_text(book.archive, rn)? } catch { _ => "" }
+                refs.push(move txt)
+            }
+            r = r + 1
+        }
+    }
+
+    let zb = caliblood.zip.ZipBuilder.new()
+    // EPUB spec requires mimetype first and uncompressed
+    zb.add_stored("mimetype", std.bytes.of_str("application/epub+zip").view_of())
+
+    let cover_replaced = false
+    let i = 0
+    while i < book.archive.entries.len() {
+        let name = book.archive.entries[i].name
+        if name == "mimetype" {
+            i = i + 1
+            continue
+        }
+        if remove_unused && name != book.opf_path && !name.starts_with("META-INF/") && name != book.metadata.cover_href {
+            let in_spine = false
+            let sp = 0
+            while sp < book.spine.len() {
+                if book.spine[sp] == name { in_spine = true; break }
+                sp = sp + 1
+            }
+            let base = basename_of(name)
+            if !in_spine && !name.ends_with(".ncx") && !is_referenced(refs, base) {
+                i = i + 1
+                continue
+            }
+        }
+        if name == book.opf_path {
+            zb.add_deflated(name, std.bytes.of_str(new_opf).view_of())
+        } else if !book.metadata.cover_href.is_empty() && name == book.metadata.cover_href {
+            match new_cover {
+                Option.Some(cbytes) => {
+                    zb.add_stored(name, cbytes.view_of())
+                    cover_replaced = true
+                }
+                Option.None => {
+                    let orig = read_bytes(book.archive, name)?
+                    zb.add_deflated(name, orig.view_of())
+                }
+            }
+        } else if smarten && (name.ends_with(".xhtml") || name.ends_with(".html")) {
+            let txt = read_text(book.archive, name)?
+            let smart = caliblood.xml.smarten_xhtml_text(txt)
+            zb.add_deflated(name, std.bytes.of_str(smart).view_of())
+        } else {
+            let orig = read_bytes(book.archive, name)?
+            zb.add_deflated(name, orig.view_of())
+        }
+        i = i + 1
+    }
+
+    if !cover_replaced {
+        if new_cover is Option.Some(cbytes) {
+            let cover_path = if book.opf_dir.is_empty() { "cover.jpg" } else { "${book.opf_dir}/cover.jpg" }
+            zb.add_stored(cover_path, cbytes.view_of())
+        }
+    }
+
+    zb.finish()
+}
+
+test "parse and update epub metadata roundtrip" {
+    let zb = caliblood.zip.ZipBuilder.new()
+    zb.add_stored("mimetype", std.bytes.of_str("application/epub+zip").view_of())
+
+    let container = r#"<?xml version="1.0" encoding="UTF-8"?>
+<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
+  <rootfiles>
+    <rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/>
+  </rootfiles>
+</container>"#
+    zb.add_deflated("META-INF/container.xml", std.bytes.of_str(container).view_of())
+
+    let opf = r#"<?xml version="1.0" encoding="UTF-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="2.0">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+    <dc:title>Blood Handbook</dc:title>
+    <dc:creator>Ada Lovelace</dc:creator>
+    <dc:language>en</dc:language>
+    <dc:identifier>urn:uuid:12345</dc:identifier>
+  </metadata>
+  <manifest>
+    <item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>
+    <item id="ch1" href="ch1.xhtml" media-type="application/xhtml+xml"/>
+  </manifest>
+  <spine>
+    <itemref idref="ch1"/>
+  </spine>
+</package>"#
+    zb.add_deflated("OEBPS/content.opf", std.bytes.of_str(opf).view_of())
+
+    let nav = r#"<html xmlns="http://www.w3.org/1999/xhtml"><body><nav><ol><li><a href="ch1.xhtml">Chapter One</a></li></ol></nav></body></html>"#
+    zb.add_deflated("OEBPS/nav.xhtml", std.bytes.of_str(nav).view_of())
+
+    let ch1 = r#"<html xmlns="http://www.w3.org/1999/xhtml"><head><title>Ch 1</title></head><body><h1>Chapter One</h1><p>"Pure" Blood -- rocks...</p></body></html>"#
+    zb.add_deflated("OEBPS/ch1.xhtml", std.bytes.of_str(ch1).view_of())
+
+    let book = Epub.open(zb.finish())?
+    assert book.version == "2.0"
+    assert book.metadata.title == "Blood Handbook"
+
+    let patch = MetaPatch.empty()
+    patch.title = Option.Some("Blood Complete Guide")
+    patch.series = Option.Some("Systems Programming")
+    patch.series_index = Option.Some("1")
+    patch.isbn = Option.Some("978-0-123456-78-9")
+    let tags = Vec.new<str>()
+    tags.push("compilers")
+    tags.push("blood")
+    patch.subjects = Option.Some(move tags)
+
+    let updated_bytes = book.save_with_updates(move patch, Option.None, true, true)?
+    let updated = Epub.open(move updated_bytes)?
+    assert updated.version == "3.0"
+    assert updated.metadata.title == "Blood Complete Guide"
+    assert updated.metadata.series == "Systems Programming"
+    assert updated.metadata.series_index == "1"
+    assert updated.metadata.isbn == "978-0-123456-78-9"
+    assert updated.metadata.subjects.len() == 2
+    assert updated.metadata.subjects[0] == "compilers"
+    let smart_txt = updated.chapter_text(0)?
+    assert smart_txt.contains("\u{2014}")
+    assert smart_txt.contains("\u{2026}")
+}

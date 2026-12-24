@@ -1,0 +1,326 @@
+namespace caliblood.calibredb
+
+pub enum DbError {
+    SqlFailed { msg: str }
+    Io { msg: str }
+    NotFound { msg: str }
+    BadArg { msg: str }
+}
+
+pub fn sql_escape(s: str) -> str {
+    s.replace("'", "''")
+}
+
+pub fn default_library_path() -> str needs { std.sys.Env } {
+    match std.sys.Env.var("USERPROFILE") {
+        Option.Some(home) => "$home\\Calibre Library",
+        Option.None => match std.sys.Env.var("HOME") {
+            Option.Some(h) => "$h/Calibre Library",
+            Option.None => "Calibre Library",
+        },
+    }
+}
+
+pub fn db_path_of(lib_path: str) -> str {
+    let trimmed = lib_path.trim()
+    if trimmed.ends_with("\\") || trimmed.ends_with("/") {
+        "${trimmed}metadata.db"
+    } else if trimmed.contains("\\") {
+        "${trimmed}\\metadata.db"
+    } else {
+        "${trimmed}/metadata.db"
+    }
+}
+
+pub fn run_sql(lib_path: str, sql: str, readonly: bool, json_out: bool) -> str needs { std.sys.Process } fails { DbError } {
+    let db = db_path_of(lib_path)
+    let cmd = std.sys.command("sqlite3")
+    if readonly {
+        cmd.args.push("-readonly")
+    }
+    if json_out {
+        cmd.args.push("-json")
+    } else {
+        cmd.args.push("-separator")
+        cmd.args.push("\t")
+    }
+    cmd.args.push(db)
+    cmd.args.push(sql.clone())
+    let out = try {
+        std.sys.Process.run(cmd)?
+    } catch {
+        std.sys.Nonzero { .. } => fail DbError.SqlFailed { msg: "sqlite3 returned non-zero exit status" },
+        std.sys.IoError { .. } => fail DbError.Io { msg: "failed to run sqlite3 (ensure sqlite3.exe is on PATH)" },
+    }
+    out.stdout
+}
+
+pub fn cmd_list(
+    lib_path: str,
+    search: str,
+    sort_by: str,
+    limit: u64,
+    for_machine: bool,
+) needs { std.sys.Process, std.sys.Stdio } fails { DbError, std.sys.IoError } {
+    let where_clause = ""
+    if !search.is_empty() {
+        let q = sql_escape(search)
+        where_clause = "WHERE b.title LIKE '%$q%' OR EXISTS (SELECT 1 FROM books_authors_link bal JOIN authors a ON a.id = bal.author WHERE bal.book = b.id AND a.name LIKE '%$q%') OR EXISTS (SELECT 1 FROM books_tags_link btl JOIN tags t ON t.id = btl.tag WHERE btl.book = b.id AND t.name LIKE '%$q%') OR EXISTS (SELECT 1 FROM books_series_link bsl JOIN series s ON s.id = bsl.series WHERE bsl.book = b.id AND s.name LIKE '%$q%')"
+    }
+
+    let order_col = if sort_by == "title" { "b.title" }
+        else if sort_by == "author" || sort_by == "authors" { "b.author_sort" }
+        else if sort_by == "pubdate" { "b.pubdate" }
+        else if sort_by == "timestamp" { "b.timestamp" }
+        else { "b.id" }
+
+    let limit_clause = if limit > 0 { " LIMIT $limit" } else { "" }
+
+    let sql = "SELECT b.id, b.title, COALESCE((SELECT group_concat(a.name, ' & ') FROM books_authors_link bal JOIN authors a ON a.id = bal.author WHERE bal.book = b.id), '') AS authors, COALESCE((SELECT s.name FROM books_series_link bsl JOIN series s ON s.id = bsl.series WHERE bsl.book = b.id LIMIT 1), '') AS series, COALESCE((SELECT group_concat(d.format, ',') FROM data d WHERE d.book = b.id), '') AS formats, COALESCE((SELECT group_concat(t.name, ', ') FROM books_tags_link btl JOIN tags t ON t.id = btl.tag WHERE btl.book = b.id), '') AS tags FROM books b $where_clause ORDER BY $order_col$limit_clause;"
+
+    if for_machine {
+        let raw = run_sql(lib_path, sql, true, true)?
+        std.sys.Stdio.write_out(raw)?
+        return ()
+    }
+
+    let raw = run_sql(lib_path, sql, true, false)?
+    let lines = raw.lines()
+    std.sys.Stdio.write_out("id   title                              authors                    formats\n")?
+    let i = 0
+    while i < lines.len() {
+        let line = lines[i].trim()
+        if line.is_empty() { i = i + 1; continue }
+        let cols = line.split("\t")
+        if cols.len() >= 5 {
+            let id = cols[0]
+            let title = cols[1]
+            let authors = cols[2]
+            let formats = cols[4]
+            std.sys.Stdio.write_out("$id\t$title\t$authors\t[$formats]\n")?
+        } else {
+            std.sys.Stdio.write_out("$line\n")?
+        }
+        i = i + 1
+    }
+}
+
+pub fn cmd_search(lib_path: str, query: str) needs { std.sys.Process, std.sys.Stdio } fails { DbError, std.sys.IoError } {
+    let q = sql_escape(query)
+    let sql = "SELECT b.id FROM books b WHERE b.title LIKE '%$q%' OR EXISTS (SELECT 1 FROM books_authors_link bal JOIN authors a ON a.id = bal.author WHERE bal.book = b.id AND a.name LIKE '%$q%') OR EXISTS (SELECT 1 FROM books_tags_link btl JOIN tags t ON t.id = btl.tag WHERE btl.book = b.id AND t.name LIKE '%$q%') OR EXISTS (SELECT 1 FROM books_series_link bsl JOIN series s ON s.id = bsl.series WHERE bsl.book = b.id AND s.name LIKE '%$q%') OR EXISTS (SELECT 1 FROM books_publishers_link bpl JOIN publishers p ON p.id = bpl.publisher WHERE bpl.book = b.id AND p.name LIKE '%$q%') OR EXISTS (SELECT 1 FROM identifiers idn WHERE idn.book = b.id AND idn.val LIKE '%$q%') ORDER BY b.id;"
+    let raw = run_sql(lib_path, sql, true, false)?
+    let lines = raw.lines()
+    let ids = Vec.new<str>()
+    let i = 0
+    while i < lines.len() {
+        let t = lines[i].trim()
+        if !t.is_empty() { ids.push(t) }
+        i = i + 1
+    }
+    if !ids.is_empty() {
+        std.sys.Stdio.write_out("${std.text.join(ids, ",")}\n")?
+    }
+}
+
+pub fn cmd_show_metadata(lib_path: str, book_id: u64) needs { std.sys.Process, std.sys.Stdio } fails { DbError, std.sys.IoError } {
+    let sql = "SELECT b.id, b.title, COALESCE(b.sort, ''), COALESCE((SELECT group_concat(a.name, ' & ') FROM books_authors_link bal JOIN authors a ON a.id = bal.author WHERE bal.book = b.id), ''), COALESCE(b.author_sort, ''), COALESCE((SELECT p.name FROM books_publishers_link bpl JOIN publishers p ON p.id = bpl.publisher WHERE bpl.book = b.id LIMIT 1), ''), COALESCE(b.pubdate, ''), COALESCE((SELECT s.name FROM books_series_link bsl JOIN series s ON s.id = bsl.series WHERE bsl.book = b.id LIMIT 1), ''), COALESCE(b.series_index, ''), COALESCE((SELECT group_concat(t.name, ', ') FROM books_tags_link btl JOIN tags t ON t.id = btl.tag WHERE btl.book = b.id), ''), COALESCE((SELECT group_concat(i.type || ':' || i.val, ', ') FROM identifiers i WHERE i.book = b.id), ''), COALESCE((SELECT group_concat(l.lang_code, ', ') FROM books_languages_link bll JOIN languages l ON l.id = bll.lang_code WHERE bll.book = b.id), ''), COALESCE((SELECT r.rating FROM books_ratings_link brl JOIN ratings r ON r.id = brl.rating WHERE brl.book = b.id LIMIT 1), ''), COALESCE((SELECT group_concat(d.format || '=' || d.name, ',') FROM data d WHERE d.book = b.id), ''), b.path, COALESCE((SELECT c.text FROM comments c WHERE c.book = b.id LIMIT 1), '') FROM books b WHERE b.id = $book_id;"
+    let raw = run_sql(lib_path, sql, true, false)?
+    let trimmed = raw.trim()
+    if trimmed.is_empty() {
+        fail DbError.NotFound { msg: "book id $book_id not found" }
+    }
+    let cols = trimmed.split("\t")
+    if cols.len() < 15 {
+        std.sys.Stdio.write_out("$trimmed\n")?
+        return ()
+    }
+    std.sys.Stdio.write_out("Title               : ${cols[1]}\n")?
+    if !cols[2].is_empty() { std.sys.Stdio.write_out("Title sort          : ${cols[2]}\n")? }
+    if !cols[3].is_empty() { std.sys.Stdio.write_out("Author(s)           : ${cols[3]}\n")? }
+    if !cols[4].is_empty() { std.sys.Stdio.write_out("Author sort         : ${cols[4]}\n")? }
+    if !cols[5].is_empty() { std.sys.Stdio.write_out("Publisher           : ${cols[5]}\n")? }
+    if !cols[6].is_empty() { std.sys.Stdio.write_out("Published           : ${cols[6]}\n")? }
+    if !cols[7].is_empty() { std.sys.Stdio.write_out("Series              : ${cols[7]} #${cols[8]}\n")? }
+    if !cols[9].is_empty() { std.sys.Stdio.write_out("Tags                : ${cols[9]}\n")? }
+    if !cols[10].is_empty() { std.sys.Stdio.write_out("Identifiers         : ${cols[10]}\n")? }
+    if !cols[11].is_empty() { std.sys.Stdio.write_out("Languages           : ${cols[11]}\n")? }
+    if !cols[12].is_empty() { std.sys.Stdio.write_out("Rating              : ${cols[12]}\n")? }
+    if !cols[13].is_empty() { std.sys.Stdio.write_out("Formats             : ${cols[13]}\n")? }
+    std.sys.Stdio.write_out("Path                : ${cols[14]}\n")?
+    if cols.len() >= 16 && !cols[15].is_empty() {
+        std.sys.Stdio.write_out("Comments            : ${cols[15]}\n")?
+    }
+}
+
+pub fn cmd_set_metadata(
+    lib_path: str,
+    book_id: u64,
+    title: Option<str>,
+    series: Option<str>,
+    series_index: Option<str>,
+    comments: Option<str>,
+) needs { std.sys.Process, std.sys.Stdio } fails { DbError, std.sys.IoError } {
+    let stmts = std.bytes.Bytes.new()
+    stmts.push_str("BEGIN;\n")
+    if title is Option.Some(t) {
+        let et = sql_escape(t)
+        stmts.push_str("UPDATE books SET title = '$et', last_modified = CURRENT_TIMESTAMP WHERE id = $book_id;\n")
+    }
+    if series_index is Option.Some(si) {
+        let esi = sql_escape(si)
+        stmts.push_str("UPDATE books SET series_index = '$esi', last_modified = CURRENT_TIMESTAMP WHERE id = $book_id;\n")
+    }
+    if series is Option.Some(s) {
+        let es = sql_escape(s)
+        stmts.push_str("INSERT OR IGNORE INTO series(name, sort) VALUES ('$es', '$es');\n")
+        stmts.push_str("DELETE FROM books_series_link WHERE book = $book_id;\n")
+        stmts.push_str("INSERT INTO books_series_link(book, series) SELECT $book_id, id FROM series WHERE name = '$es';\n")
+    }
+    if comments is Option.Some(c) {
+        let ec = sql_escape(c)
+        stmts.push_str("INSERT INTO comments(book, text) VALUES ($book_id, '$ec') ON CONFLICT(book) DO UPDATE SET text = excluded.text;\n")
+    }
+    stmts.push_str("INSERT OR IGNORE INTO metadata_dirtied(book) VALUES ($book_id);\n")
+    stmts.push_str("COMMIT;\n")
+    let sql = try { stmts.to_str()? } catch { std.Malformed { .. } => "" }
+    let _ = run_sql(lib_path, sql, false, false)?
+    std.sys.Stdio.write_out("Updated metadata for book $book_id\n")?
+}
+
+pub fn cmd_list_categories(lib_path: str) needs { std.sys.Process, std.sys.Stdio } fails { DbError, std.sys.IoError } {
+    let sql = "SELECT 'authors' AS cat, count(*) AS cnt FROM authors UNION ALL SELECT 'tags', count(*) FROM tags UNION ALL SELECT 'series', count(*) FROM series UNION ALL SELECT 'publishers', count(*) FROM publishers UNION ALL SELECT 'languages', count(*) FROM languages;"
+    let raw = run_sql(lib_path, sql, true, false)?
+    std.sys.Stdio.write_out("Category Counts:\n")?
+    let lines = raw.lines()
+    let i = 0
+    while i < lines.len() {
+        let line = lines[i].trim()
+        if !line.is_empty() {
+            let cols = line.split("\t")
+            if cols.len() >= 2 {
+                std.sys.Stdio.write_out("  ${cols[0]}: ${cols[1]}\n")?
+            }
+        }
+        i = i + 1
+    }
+}
+
+pub fn cmd_custom_columns(lib_path: str) needs { std.sys.Process, std.sys.Stdio } fails { DbError, std.sys.IoError } {
+    let sql = "SELECT label, name, datatype, is_multiple FROM custom_columns ORDER BY label;"
+    let raw = run_sql(lib_path, sql, true, false)?
+    let trimmed = raw.trim()
+    if trimmed.is_empty() {
+        std.sys.Stdio.write_out("(no custom columns)\n")?
+        return ()
+    }
+    std.sys.Stdio.write_out("$trimmed\n")?
+}
+
+pub fn cmd_saved_searches(lib_path: str) needs { std.sys.Process, std.sys.Stdio } fails { DbError, std.sys.IoError } {
+    let sql = "SELECT val FROM preferences WHERE key = 'saved_searches';"
+    let raw = run_sql(lib_path, sql, true, false)?
+    let trimmed = raw.trim()
+    if trimmed.is_empty() {
+        std.sys.Stdio.write_out("(no saved searches)\n")?
+        return ()
+    }
+    std.sys.Stdio.write_out("$trimmed\n")?
+}
+
+fn join_lib_path(lib_path: str, rel: str) -> str {
+    let r = rel.replace("/", "\\")
+    if lib_path.ends_with("\\") || lib_path.ends_with("/") {
+        "$lib_path$r"
+    } else {
+        "$lib_path\\$r"
+    }
+}
+
+pub fn cmd_check_library(lib_path: str) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { DbError, std.sys.IoError } {
+    let sql = "SELECT b.id, b.title, b.path, d.name, lower(d.format) FROM books b LEFT JOIN data d ON d.book = b.id ORDER BY b.id;"
+    let raw = run_sql(lib_path, sql, true, false)?
+    let lines = raw.lines()
+    let checked: u64 = 0
+    let missing: u64 = 0
+    let i = 0
+    while i < lines.len() {
+        let line = lines[i].trim()
+        if line.is_empty() { i = i + 1; continue }
+        let cols = line.split("\t")
+        if cols.len() >= 5 && !cols[3].is_empty() && !cols[4].is_empty() {
+            let full = join_lib_path(lib_path, "${cols[2]}/${cols[3]}.${cols[4]}")
+            checked = checked + 1
+            if !std.sys.Fs.exists(full)? {
+                std.sys.Stdio.write_out("MISSING [id=${cols[0]}] ${cols[1]}: $full\n")?
+                missing = missing + 1
+            }
+        }
+        i = i + 1
+    }
+    std.sys.Stdio.write_out("Checked $checked format file(s): $missing missing.\n")?
+}
+
+pub fn cmd_export(lib_path: str, book_id: u64, to_dir: str) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { DbError, std.sys.IoError } {
+    let sql = "SELECT b.path, d.name, lower(d.format) FROM books b JOIN data d ON d.book = b.id WHERE b.id = $book_id;"
+    let raw = run_sql(lib_path, sql, true, false)?
+    let lines = raw.lines()
+    std.sys.Fs.make_dir_all(to_dir)?
+    let exported: u64 = 0
+    let i = 0
+    while i < lines.len() {
+        let line = lines[i].trim()
+        if line.is_empty() { i = i + 1; continue }
+        let cols = line.split("\t")
+        if cols.len() >= 3 {
+            let src = join_lib_path(lib_path, "${cols[0]}/${cols[1]}.${cols[2]}")
+            let dst = join_lib_path(to_dir, "${cols[1]}.${cols[2]}")
+            let bytes = std.sys.Fs.read(src)?
+            std.sys.Fs.write(dst, bytes)?
+            std.sys.Stdio.write_out("Exported: $dst\n")?
+            exported = exported + 1
+        }
+        i = i + 1
+    }
+    if exported == 0 {
+        fail DbError.NotFound { msg: "no format files found for book id $book_id" }
+    }
+}
+
+pub fn cmd_embed_metadata(lib_path: str, book_id: u64) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { DbError, std.sys.IoError } {
+    let sql = "SELECT b.title, COALESCE((SELECT group_concat(a.name, ',') FROM books_authors_link bal JOIN authors a ON a.id = bal.author WHERE bal.book = b.id), ''), COALESCE((SELECT s.name FROM books_series_link bsl JOIN series s ON s.id = bsl.series WHERE bsl.book = b.id LIMIT 1), ''), COALESCE(b.series_index, ''), COALESCE((SELECT group_concat(t.name, ',') FROM books_tags_link btl JOIN tags t ON t.id = btl.tag WHERE btl.book = b.id), ''), COALESCE((SELECT p.name FROM books_publishers_link bpl JOIN publishers p ON p.id = bpl.publisher WHERE bpl.book = b.id LIMIT 1), ''), b.path, d.name FROM books b JOIN data d ON d.book = b.id WHERE b.id = $book_id AND lower(d.format) = 'epub' LIMIT 1;"
+    let raw = run_sql(lib_path, sql, true, false)?
+    let trimmed = raw.trim()
+    if trimmed.is_empty() {
+        fail DbError.NotFound { msg: "no EPUB format found for book id $book_id" }
+    }
+    let cols = trimmed.split("\t")
+    if cols.len() < 8 {
+        fail DbError.SqlFailed { msg: "unexpected query output" }
+    }
+    let epub_path = join_lib_path(lib_path, "${cols[6]}/${cols[7]}.epub")
+    let data = std.sys.Fs.read(epub_path)?
+    let book = try {
+        caliblood.epub.Epub.open(move data)?
+    } catch {
+        _ => fail DbError.Io { msg: "failed to parse EPUB: $epub_path" }
+    }
+    let patch = caliblood.epub.MetaPatch.empty()
+    if !cols[0].is_empty() { patch.title = Option.Some(cols[0].clone()) }
+    if !cols[1].is_empty() { patch.creators = Option.Some(cols[1].split(",")) }
+    if !cols[2].is_empty() { patch.series = Option.Some(cols[2].clone()) }
+    if !cols[3].is_empty() { patch.series_index = Option.Some(cols[3].clone()) }
+    if !cols[4].is_empty() { patch.subjects = Option.Some(cols[4].split(",")) }
+    if !cols[5].is_empty() { patch.publisher = Option.Some(cols[5].clone()) }
+
+    let updated = try {
+        book.save_with_updates(move patch, Option.None, false, false)?
+    } catch {
+        _ => fail DbError.Io { msg: "failed to rebuild EPUB: $epub_path" }
+    }
+    std.sys.Fs.write(epub_path, updated)?
+    std.sys.Stdio.write_out("Embedded metadata into: $epub_path\n")?
+}
+
+test "sql_escape doubles single quotes" {
+    assert sql_escape("Alice's Adventures") == "Alice''s Adventures"
+}

@@ -1,0 +1,518 @@
+namespace caliblood.xml
+
+pub struct Attr {
+    pub name: str
+    pub value: str
+}
+
+pub enum XmlEvent {
+    StartElement { name: str, attrs: Vec<Attr>, self_closing: bool }
+    EndElement { name: str }
+    Text { text: str }
+}
+
+pub fn local_name(name: str) -> str {
+    try {
+        let i = name.find(":")?
+        name[(i + 1)..name.len()].clone()
+    } catch {
+        NotFound => name.clone()
+    }
+}
+
+pub fn get_attr(attrs: Vec<Attr>, key: str) -> Option<str> {
+    let i = 0
+    while i < attrs.len() {
+        if attrs[i].name == key {
+            return Option.Some(attrs[i].value.clone())
+        }
+        i = i + 1
+    }
+    Option.None
+}
+
+fn is_ws(b: u8) -> bool {
+    b == 32 || b == 9 || b == 10 || b == 13
+}
+
+fn is_name_stop(b: u8) -> bool {
+    is_ws(b) || b == 62 || b == 47 || b == 61 // '>', '/', '='
+}
+
+fn hex_val(b: u8) -> i64 {
+    if b >= 48 && b <= 57 { return (b - 48).to_i64() }
+    if b >= 65 && b <= 70 { return (b - 55).to_i64() }
+    if b >= 97 && b <= 102 { return (b - 87).to_i64() }
+    -1
+}
+
+pub fn decode_entities(s: str) -> str {
+    let out = std.bytes.Bytes.new()
+    let n = s.len()
+    let i = 0
+    while i < n {
+        let b = s.byte(i)
+        if b == 38 { // '&'
+            let semi = i + 1
+            let limit = if i + 12 < n { i + 12 } else { n }
+            let found = false
+            while semi < limit {
+                if s.byte(semi) == 59 { // ';'
+                    found = true
+                    break
+                }
+                semi = semi + 1
+            }
+            if found {
+                let ent = s[(i + 1)..semi]
+                if ent == "amp" {
+                    out.push_byte(38)
+                    i = semi + 1
+                    continue
+                } else if ent == "lt" {
+                    out.push_byte(60)
+                    i = semi + 1
+                    continue
+                } else if ent == "gt" {
+                    out.push_byte(62)
+                    i = semi + 1
+                    continue
+                } else if ent == "quot" {
+                    out.push_byte(34)
+                    i = semi + 1
+                    continue
+                } else if ent == "apos" {
+                    out.push_byte(39)
+                    i = semi + 1
+                    continue
+                } else if ent == "nbsp" {
+                    out.push_byte(32)
+                    i = semi + 1
+                    continue
+                } else if ent.len() >= 2 && ent.byte(0) == 35 { // '#'
+                    let cp: i64 = 0
+                    let ok = true
+                    if ent.byte(1) == 120 || ent.byte(1) == 88 { // 'x' or 'X'
+                        let k = 2
+                        if k == ent.len() { ok = false }
+                        while k < ent.len() {
+                            let v = hex_val(ent.byte(k))
+                            if v < 0 { ok = false; break }
+                            cp = cp * 16 + v
+                            k = k + 1
+                        }
+                    } else {
+                        let k = 1
+                        while k < ent.len() {
+                            let d = ent.byte(k)
+                            if d < 48 || d > 57 { ok = false; break }
+                            cp = cp * 10 + (d - 48).to_i64()
+                            k = k + 1
+                        }
+                    }
+                    if ok && cp >= 0 && cp <= 1_114_111 {
+                        if cp < 128 {
+                            out.push_byte(cp.to_u8())
+                        } else if cp < 2048 {
+                            out.push_byte((0xC0 | (cp >> 6)).to_u8())
+                            out.push_byte((0x80 | (cp & 0x3F)).to_u8())
+                        } else if cp < 65536 {
+                            out.push_byte((0xE0 | (cp >> 12)).to_u8())
+                            out.push_byte((0x80 | ((cp >> 6) & 0x3F)).to_u8())
+                            out.push_byte((0x80 | (cp & 0x3F)).to_u8())
+                        } else {
+                            out.push_byte((0xF0 | (cp >> 18)).to_u8())
+                            out.push_byte((0x80 | ((cp >> 12) & 0x3F)).to_u8())
+                            out.push_byte((0x80 | ((cp >> 6) & 0x3F)).to_u8())
+                            out.push_byte((0x80 | (cp & 0x3F)).to_u8())
+                        }
+                        i = semi + 1
+                        continue
+                    }
+                }
+            }
+        }
+        out.push_byte(b)
+        i = i + 1
+    }
+    try { out.to_str()? } catch { std.Malformed { .. } => s.clone() }
+}
+
+pub fn parse(src: str) -> Vec<XmlEvent> {
+    let events = Vec.new<XmlEvent>()
+    let n = src.len()
+    let i = 0
+
+    while i < n {
+        if src.byte(i) == 60 { // '<'
+            // Comment <!-- ... -->
+            if i + 4 <= n && src.byte(i + 1) == 33 && src.byte(i + 2) == 45 && src.byte(i + 3) == 45 {
+                let end = try { src.find_from("-->", i + 4)? + 3 } catch { NotFound => n }
+                i = end
+                continue
+            }
+            // CDATA <![CDATA[ ... ]]>
+            if i + 9 <= n && src.byte(i + 1) == 33 && src.byte(i + 2) == 91 && src.byte(i + 3) == 67 && src.byte(i + 4) == 68 && src.byte(i + 5) == 65 && src.byte(i + 6) == 84 && src.byte(i + 7) == 65 && src.byte(i + 8) == 91 {
+                let close = try { src.find_from("]]>", i + 9)? } catch { NotFound => n }
+                let text = src[(i + 9)..close].clone()
+                if !text.is_empty() {
+                    events.push(XmlEvent.Text { text: move text })
+                }
+                i = if close + 3 <= n { close + 3 } else { n }
+                continue
+            }
+            // Processing instruction <? ... ?>
+            if i + 2 <= n && src.byte(i + 1) == 63 {
+                let end = try { src.find_from("?>", i + 2)? + 2 } catch { NotFound => n }
+                i = end
+                continue
+            }
+            // Declaration <!DOCTYPE ...> etc.
+            if i + 2 <= n && src.byte(i + 1) == 33 {
+                let end = try { src.find_from(">", i + 2)? + 1 } catch { NotFound => n }
+                i = end
+                continue
+            }
+            // Closing tag </name>
+            if i + 2 <= n && src.byte(i + 1) == 47 { // '/'
+                let k = i + 2
+                while k < n && is_ws(src.byte(k)) { k = k + 1 }
+                let ns = k
+                while k < n && !is_name_stop(src.byte(k)) { k = k + 1 }
+                let name = src[ns..k].clone()
+                while k < n && src.byte(k) != 62 { k = k + 1 }
+                if k < n { k = k + 1 }
+                if !name.is_empty() {
+                    events.push(XmlEvent.EndElement { name: move name })
+                }
+                i = k
+                continue
+            }
+            // Opening / self-closing tag <name attr="val" ... />
+            let k = i + 1
+            while k < n && is_ws(src.byte(k)) { k = k + 1 }
+            let ns = k
+            while k < n && !is_name_stop(src.byte(k)) { k = k + 1 }
+            let name = src[ns..k].clone()
+            let attrs = Vec.new<Attr>()
+            let self_closing = false
+
+            while k < n {
+                while k < n && is_ws(src.byte(k)) { k = k + 1 }
+                if k >= n { break }
+                let c = src.byte(k)
+                if c == 62 { // '>'
+                    k = k + 1
+                    break
+                }
+                if c == 47 { // '/'
+                    self_closing = true
+                    k = k + 1
+                    while k < n && src.byte(k) != 62 { k = k + 1 }
+                    if k < n { k = k + 1 }
+                    break
+                }
+                let ans = k
+                while k < n && !is_name_stop(src.byte(k)) { k = k + 1 }
+                let aname = src[ans..k].clone()
+                while k < n && is_ws(src.byte(k)) { k = k + 1 }
+                let aval = ""
+                if k < n && src.byte(k) == 61 { // '='
+                    k = k + 1
+                    while k < n && is_ws(src.byte(k)) { k = k + 1 }
+                    if k < n && (src.byte(k) == 34 || src.byte(k) == 39) {
+                        let quote = src.byte(k)
+                        k = k + 1
+                        let vs = k
+                        while k < n && src.byte(k) != quote { k = k + 1 }
+                        aval = decode_entities(src[vs..k].clone())
+                        if k < n { k = k + 1 }
+                    } else {
+                        let vs = k
+                        while k < n && !is_ws(src.byte(k)) && src.byte(k) != 62 { k = k + 1 }
+                        aval = decode_entities(src[vs..k].clone())
+                    }
+                }
+                if !aname.is_empty() {
+                    attrs.push(Attr { name: move aname, value: move aval })
+                }
+            }
+
+            if !name.is_empty() {
+                events.push(XmlEvent.StartElement {
+                    name: move name,
+                    attrs: move attrs,
+                    self_closing: self_closing,
+                })
+            }
+            i = k
+        } else {
+            let ts = i
+            while i < n && src.byte(i) != 60 { i = i + 1 }
+            let raw = src[ts..i]
+            if !raw.is_empty() {
+                let decoded = decode_entities(raw.clone())
+                events.push(XmlEvent.Text { text: move decoded })
+            }
+        }
+    }
+
+    events
+}
+
+fn is_block_tag(tag: str) -> bool {
+    let t = std.text.ascii_lower_str(tag)
+    t == "p" || t == "div" || t == "br" || t == "li" || t == "tr"
+        || t == "h1" || t == "h2" || t == "h3" || t == "h4" || t == "h5" || t == "h6"
+        || t == "blockquote" || t == "section" || t == "article"
+}
+
+fn is_skip_tag(tag: str) -> bool {
+    let t = std.text.ascii_lower_str(tag)
+    t == "script" || t == "style" || t == "head"
+}
+
+pub fn xhtml_to_text(src: str) -> str {
+    let events = parse(src)
+    let out = std.bytes.Bytes.new()
+    let skip_depth: i64 = 0
+    let need_nl = false
+
+    let i = 0
+    while i < events.len() {
+        match events[i] {
+            XmlEvent.StartElement { name, attrs: _, self_closing } => {
+                let ln = local_name(name)
+                if is_skip_tag(ln) && !self_closing {
+                    skip_depth = skip_depth + 1
+                } else if skip_depth == 0 && is_block_tag(ln) {
+                    if out.len() > 0 { need_nl = true }
+                }
+            }
+            XmlEvent.EndElement { name } => {
+                let ln = local_name(name)
+                if is_skip_tag(ln) && skip_depth > 0 {
+                    skip_depth = skip_depth - 1
+                } else if skip_depth == 0 && is_block_tag(ln) {
+                    if out.len() > 0 { need_nl = true }
+                }
+            }
+            XmlEvent.Text { text } => {
+                if skip_depth == 0 {
+                    let trimmed = text.trim()
+                    if !trimmed.is_empty() {
+                        if need_nl {
+                            out.push_byte(10)
+                            need_nl = false
+                        } else if out.len() > 0 {
+                            let last = out.view_of()[out.len() - 1]
+                            if last != 10 && last != 32 {
+                                out.push_byte(32)
+                            }
+                        }
+                        out.push_str(trimmed)
+                    }
+                }
+            }
+        }
+        i = i + 1
+    }
+
+    try { out.to_str()? } catch { std.Malformed { .. } => "" }
+}
+
+pub fn escape_xml(s: str) -> str {
+    let out = std.bytes.Bytes.new()
+    let i = 0
+    while i < s.len() {
+        let b = s.byte(i)
+        if b == 38 { out.push_str("&amp;") }
+        else if b == 60 { out.push_str("&lt;") }
+        else if b == 62 { out.push_str("&gt;") }
+        else if b == 34 { out.push_str("&quot;") }
+        else if b == 39 { out.push_str("&apos;") }
+        else { out.push_byte(b) }
+        i = i + 1
+    }
+    try { out.to_str()? } catch { std.Malformed { .. } => s.clone() }
+}
+
+pub fn smarten_punctuation(s: str) -> str {
+    let out = std.bytes.Bytes.new()
+    let n = s.len()
+    let i = 0
+    let prev: u8 = 32
+    while i < n {
+        let b = s.byte(i)
+        // Ellipsis: ...
+        if b == 46 && i + 2 < n && s.byte(i + 1) == 46 && s.byte(i + 2) == 46 {
+            out.push_str("\u{2026}")
+            prev = 46
+            i = i + 3
+            continue
+        }
+        // Em-dash: --
+        if b == 45 && i + 1 < n && s.byte(i + 1) == 45 {
+            out.push_str("\u{2014}")
+            prev = 45
+            i = i + 2
+            continue
+        }
+        // Double quote: "
+        if b == 34 {
+            let is_open = prev == 32 || prev == 10 || prev == 9 || prev == 40 || prev == 91
+            if is_open { out.push_str("\u{201C}") } else { out.push_str("\u{201D}") }
+            prev = b
+            i = i + 1
+            continue
+        }
+        // Single quote / apostrophe: '
+        if b == 39 {
+            let is_open = prev == 32 || prev == 10 || prev == 9 || prev == 40 || prev == 91
+            if is_open { out.push_str("\u{2018}") } else { out.push_str("\u{2019}") }
+            prev = b
+            i = i + 1
+            continue
+        }
+        out.push_byte(b)
+        prev = b
+        i = i + 1
+    }
+    try { out.to_str()? } catch { std.Malformed { .. } => s.clone() }
+}
+
+pub fn smarten_xhtml_text(src: str) -> str {
+    let out = std.bytes.Bytes.new()
+    let n = src.len()
+    let i = 0
+    while i < n {
+        if src.byte(i) == 60 { // '<'
+            let start = i
+            while i < n && src.byte(i) != 62 { i = i + 1 }
+            if i < n { i = i + 1 }
+            out.push_str(src[start..i])
+        } else {
+            let start = i
+            while i < n && src.byte(i) != 60 { i = i + 1 }
+            let smart = smarten_punctuation(src[start..i].clone())
+            out.push_str(smart)
+        }
+    }
+    try { out.to_str()? } catch { std.Malformed { .. } => src.clone() }
+}
+
+pub fn xhtml_to_markdown(src: str) -> str {
+    let events = parse(src)
+    let out = std.bytes.Bytes.new()
+    let skip_depth: i64 = 0
+    let need_blank = false
+
+    let i = 0
+    while i < events.len() {
+        match events[i] {
+            XmlEvent.StartElement { name, attrs: _, self_closing } => {
+                let ln = std.text.ascii_lower_str(local_name(name))
+                if is_skip_tag(ln) && !self_closing {
+                    skip_depth = skip_depth + 1
+                } else if skip_depth == 0 {
+                    if ln == "h1" {
+                        if out.len() > 0 { out.push_str("\n\n") }
+                        out.push_str("# ")
+                        need_blank = false
+                    } else if ln == "h2" {
+                        if out.len() > 0 { out.push_str("\n\n") }
+                        out.push_str("## ")
+                        need_blank = false
+                    } else if ln == "h3" {
+                        if out.len() > 0 { out.push_str("\n\n") }
+                        out.push_str("### ")
+                        need_blank = false
+                    } else if ln == "li" {
+                        if out.len() > 0 { out.push_byte(10) }
+                        out.push_str("- ")
+                        need_blank = false
+                    } else if ln == "br" {
+                        out.push_byte(10)
+                        need_blank = false
+                    } else if ln == "em" || ln == "i" {
+                        if need_blank && out.len() > 0 { out.push_str("\n\n"); need_blank = false }
+                        else if out.len() > 0 {
+                            let last = out.view_of()[out.len() - 1]
+                            if last != 10 && last != 32 { out.push_byte(32) }
+                        }
+                        out.push_byte(42)
+                    } else if ln == "strong" || ln == "b" {
+                        if need_blank && out.len() > 0 { out.push_str("\n\n"); need_blank = false }
+                        else if out.len() > 0 {
+                            let last = out.view_of()[out.len() - 1]
+                            if last != 10 && last != 32 { out.push_byte(32) }
+                        }
+                        out.push_str("**")
+                    } else if ln == "p" || ln == "blockquote" {
+                        if out.len() > 0 { need_blank = true }
+                    }
+                }
+            }
+            XmlEvent.EndElement { name } => {
+                let ln = std.text.ascii_lower_str(local_name(name))
+                if is_skip_tag(ln) && skip_depth > 0 {
+                    skip_depth = skip_depth - 1
+                } else if skip_depth == 0 {
+                    if ln == "em" || ln == "i" {
+                        out.push_byte(42)
+                    } else if ln == "strong" || ln == "b" {
+                        out.push_str("**")
+                    } else if ln == "p" || ln == "h1" || ln == "h2" || ln == "h3" || ln == "div" || ln == "blockquote" {
+                        if out.len() > 0 { need_blank = true }
+                    }
+                }
+            }
+            XmlEvent.Text { text } => {
+                if skip_depth == 0 {
+                    let trimmed = text.trim()
+                    if !trimmed.is_empty() {
+                        if need_blank && out.len() > 0 {
+                            out.push_str("\n\n")
+                            need_blank = false
+                        }
+                        out.push_str(trimmed)
+                    }
+                }
+            }
+        }
+        i = i + 1
+    }
+
+    try { out.to_str()? } catch { std.Malformed { .. } => "" }
+}
+
+test "escape_xml and smarten_punctuation" {
+    assert escape_xml("<a> & \"b\"") == "&lt;a&gt; &amp; &quot;b&quot;"
+    assert smarten_punctuation("\"hi\" -- wait...") == "\u{201C}hi\u{201D} \u{2014} wait\u{2026}"
+}
+
+test "xhtml_to_markdown converts headings and emphasis" {
+    let md = xhtml_to_markdown("<html><body><h1>Title</h1><p>Hello <em>world</em>!</p></body></html>")
+    assert md == "# Title\n\nHello *world*!"
+}
+
+test "xml parses attributes and entities" {
+    let doc = r#"<?xml version="1.0"?><package version="3.0"><dc:title>Tom &amp; Jerry &#33;</dc:title></package>"#
+    let evs = parse(doc)
+    assert evs.len() == 5
+    let saw_title = false
+    let i = 0
+    while i < evs.len() {
+        if evs[i] is XmlEvent.Text { text } {
+            if text == "Tom & Jerry !" { saw_title = true }
+        }
+        i = i + 1
+    }
+    assert saw_title
+}
+
+test "xhtml_to_text skips head and formats blocks" {
+    let html = r#"<html><head><title>Ignored</title><style>p{}</style></head><body><h1>Chapter 1</h1><p>Hello &amp; welcome.</p><p>Second paragraph.</p></body></html>"#
+    let txt = xhtml_to_text(html)
+    assert txt == "Chapter 1\nHello & welcome.\nSecond paragraph."
+}

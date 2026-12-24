@@ -1,0 +1,348 @@
+namespace caliblood.zip
+
+const SIG_LOCAL: u32 = 0x04034b50
+const SIG_CENTRAL: u32 = 0x02014b50
+const SIG_EOCD: u32 = 0x06054b50
+
+pub const METHOD_STORE: u16 = 0
+pub const METHOD_DEFLATE: u16 = 8
+
+pub enum ZipError {
+    BadFormat { msg: str }
+    Truncated { at: u64 }
+    UnsupportedMethod { method: u16 }
+    DecompressFailed { msg: str }
+    CrcMismatch { name: str, expected: u32, actual: u32 }
+    EntryNotFound { name: str }
+}
+
+pub struct ZipEntry {
+    pub name: str
+    pub method: u16
+    pub crc32: u32
+    pub compressed_size: u64
+    pub uncompressed_size: u64
+    pub local_header_offset: u64
+}
+
+pub struct ZipArchive {
+    priv data: Vec<u8>
+    pub entries: Vec<ZipEntry>
+}
+
+pub fn ZipArchive.open(move data: Vec<u8>) -> ZipArchive fails { ZipError } {
+    let bytes = data.view_of()
+    let total = bytes.len()
+    if total < 22 {
+        fail ZipError.BadFormat { msg: "file too small to be a ZIP archive" }
+    }
+
+    let search_start = if total > 65557 { total - 65557 } else { 0 }
+    let eocd_off = total
+    let i = total - 22
+    loop {
+        if std.bytes.load_u32_le(bytes, i) == SIG_EOCD {
+            let comment_len = std.bytes.load_u16_le(bytes, i + 20).to_u64()
+            if i + 22 + comment_len <= total {
+                eocd_off = i
+                break
+            }
+        }
+        if i == search_start { break }
+        i = i - 1
+    }
+
+    if eocd_off == total {
+        fail ZipError.BadFormat { msg: "End of Central Directory signature not found" }
+    }
+
+    let entry_count = std.bytes.load_u16_le(bytes, eocd_off + 10).to_u64()
+    let cd_size = std.bytes.load_u32_le(bytes, eocd_off + 12).to_u64()
+    let cd_offset = std.bytes.load_u32_le(bytes, eocd_off + 16).to_u64()
+
+    if cd_offset + cd_size > total {
+        fail ZipError.Truncated { at: cd_offset }
+    }
+
+    let entries = Vec.with_capacity<ZipEntry>(entry_count)
+    let pos = cd_offset
+    let idx = 0
+    while idx < entry_count {
+        if pos + 46 > total {
+            fail ZipError.Truncated { at: pos }
+        }
+        if std.bytes.load_u32_le(bytes, pos) != SIG_CENTRAL {
+            fail ZipError.BadFormat { msg: "invalid Central Directory header signature" }
+        }
+        let method = std.bytes.load_u16_le(bytes, pos + 10)
+        let crc = std.bytes.load_u32_le(bytes, pos + 16)
+        let comp_size = std.bytes.load_u32_le(bytes, pos + 20).to_u64()
+        let uncomp_size = std.bytes.load_u32_le(bytes, pos + 24).to_u64()
+        let name_len = std.bytes.load_u16_le(bytes, pos + 28).to_u64()
+        let extra_len = std.bytes.load_u16_le(bytes, pos + 30).to_u64()
+        let comment_len = std.bytes.load_u16_le(bytes, pos + 32).to_u64()
+        let local_off = std.bytes.load_u32_le(bytes, pos + 42).to_u64()
+
+        let name_start = pos + 46
+        let name_end = name_start + name_len
+        if name_end + extra_len + comment_len > total {
+            fail ZipError.Truncated { at: name_start }
+        }
+
+        let name_slice = bytes[name_start..name_end]
+        let name = try {
+            std.text.from_utf8_slice(name_slice)?
+        } catch {
+            std.Malformed { .. } => fail ZipError.BadFormat { msg: "entry filename is not valid UTF-8" }
+        }
+
+        entries.push(ZipEntry {
+            name: move name,
+            method: method,
+            crc32: crc,
+            compressed_size: comp_size,
+            uncompressed_size: uncomp_size,
+            local_header_offset: local_off,
+        })
+
+        pos = name_end + extra_len + comment_len
+        idx = idx + 1
+    }
+
+    ZipArchive { data: move data, entries: move entries }
+}
+
+pub fn ZipArchive.entry_count(a: ZipArchive) -> u64 {
+    a.entries.len()
+}
+
+pub fn ZipArchive.find_entry(a: ZipArchive, name: str) -> Option<u64> {
+    let i = 0
+    while i < a.entries.len() {
+        if a.entries[i].name == name {
+            return Option.Some(i)
+        }
+        i = i + 1
+    }
+    Option.None
+}
+
+pub fn ZipArchive.read_entry(a: ZipArchive, name: str) -> Vec<u8> fails { ZipError } {
+    let idx = match a.find_entry(name) {
+        Option.Some(i) => i,
+        Option.None => fail ZipError.EntryNotFound { name: name.clone() },
+    }
+    a.read_entry_at(idx)?
+}
+
+pub fn ZipArchive.read_entry_at(a: ZipArchive, index: u64) -> Vec<u8> fails { ZipError } {
+    if index >= a.entries.len() {
+        fail ZipError.EntryNotFound { name: "index out of range" }
+    }
+    let entry = a.entries[index]
+    let bytes = a.data.view_of()
+    let total = bytes.len()
+    let lh = entry.local_header_offset
+    if lh + 30 > total {
+        fail ZipError.Truncated { at: lh }
+    }
+    if std.bytes.load_u32_le(bytes, lh) != SIG_LOCAL {
+        fail ZipError.BadFormat { msg: "invalid Local File Header signature" }
+    }
+
+    let local_name_len = std.bytes.load_u16_le(bytes, lh + 26).to_u64()
+    let local_extra_len = std.bytes.load_u16_le(bytes, lh + 28).to_u64()
+    let data_start = lh + 30 + local_name_len + local_extra_len
+    let data_end = data_start + entry.compressed_size
+    if data_end > total {
+        fail ZipError.Truncated { at: data_start }
+    }
+
+    let raw = bytes[data_start..data_end]
+    let out = match entry.method {
+        METHOD_STORE => {
+            let v = Vec.with_capacity<u8>(raw.len())
+            let i = 0
+            while i < raw.len() {
+                v.push(raw[i])
+                i = i + 1
+            }
+            v
+        }
+        METHOD_DEFLATE => {
+            let max_out = if entry.uncompressed_size > 67_108_864 {
+                entry.uncompressed_size
+            } else {
+                67_108_864
+            }
+            try {
+                std.compress.deflate.inflate_raw(raw, max_out)?
+            } catch {
+                std.compress.deflate.Error.Malformed => fail ZipError.DecompressFailed { msg: "malformed deflate stream" },
+                std.compress.deflate.Error.Truncated => fail ZipError.DecompressFailed { msg: "truncated deflate stream" },
+                std.compress.deflate.Error.OutputTooLarge => fail ZipError.DecompressFailed { msg: "decompressed entry exceeds limit" },
+                _ => fail ZipError.DecompressFailed { msg: "deflate decompression failed" },
+            }
+        }
+        _ => fail ZipError.UnsupportedMethod { method: entry.method },
+    }
+
+    let actual_crc = std.hash.crc32(out.view_of())
+    if actual_crc != entry.crc32 {
+        fail ZipError.CrcMismatch {
+            name: entry.name.clone(),
+            expected: entry.crc32,
+            actual: actual_crc,
+        }
+    }
+
+    out
+}
+
+pub fn ZipArchive.read_entry_text(a: ZipArchive, name: str) -> str fails { ZipError } {
+    let raw = a.read_entry(name)?
+    try {
+        std.text.from_utf8(raw)?
+    } catch {
+        std.Malformed { .. } => fail ZipError.BadFormat { msg: "entry content is not valid UTF-8" }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Minimal ZIP writer (used for unit tests and creating sample EPUB archives)
+// ---------------------------------------------------------------------------
+
+struct BuiltEntry {
+    name: Vec<u8>
+    method: u16
+    crc32: u32
+    comp_size: u32
+    uncomp_size: u32
+    local_offset: u32
+}
+
+pub struct ZipBuilder {
+    priv out: std.bytes.Bytes
+    priv entries: Vec<BuiltEntry>
+}
+
+pub fn ZipBuilder.new() -> ZipBuilder {
+    ZipBuilder {
+        out: std.bytes.Bytes.new(),
+        entries: Vec.new<BuiltEntry>(),
+    }
+}
+
+pub fn ZipBuilder.add_stored(mut b: ZipBuilder, name: str, data: [u8]) {
+    let name_bytes = std.bytes.of_str(name)
+    let crc = std.hash.crc32(data)
+    let local_offset = b.out.len().to_u32()
+    let sz = data.len().to_u32()
+
+    b.out.push_u32_le(SIG_LOCAL)
+    b.out.push_u16_le(20) // version needed
+    b.out.push_u16_le(0)  // flags
+    b.out.push_u16_le(METHOD_STORE)
+    b.out.push_u16_le(0)  // mod time
+    b.out.push_u16_le(0)  // mod date
+    b.out.push_u32_le(crc)
+    b.out.push_u32_le(sz)
+    b.out.push_u32_le(sz)
+    b.out.push_u16_le(name_bytes.len().to_u16())
+    b.out.push_u16_le(0)  // extra len
+    b.out.push_bytes(name_bytes.view_of())
+    b.out.push_bytes(data)
+
+    b.entries.push(BuiltEntry {
+        name: move name_bytes,
+        method: METHOD_STORE,
+        crc32: crc,
+        comp_size: sz,
+        uncomp_size: sz,
+        local_offset: local_offset,
+    })
+}
+
+pub fn ZipBuilder.add_deflated(mut b: ZipBuilder, name: str, data: [u8]) {
+    let name_bytes = std.bytes.of_str(name)
+    let crc = std.hash.crc32(data)
+    let compressed = std.compress.deflate.deflate(data)
+    let local_offset = b.out.len().to_u32()
+    let comp_sz = compressed.len().to_u32()
+    let uncomp_sz = data.len().to_u32()
+
+    b.out.push_u32_le(SIG_LOCAL)
+    b.out.push_u16_le(20) // version needed
+    b.out.push_u16_le(0)  // flags
+    b.out.push_u16_le(METHOD_DEFLATE)
+    b.out.push_u16_le(0)  // mod time
+    b.out.push_u16_le(0)  // mod date
+    b.out.push_u32_le(crc)
+    b.out.push_u32_le(comp_sz)
+    b.out.push_u32_le(uncomp_sz)
+    b.out.push_u16_le(name_bytes.len().to_u16())
+    b.out.push_u16_le(0)  // extra len
+    b.out.push_bytes(name_bytes.view_of())
+    b.out.push_bytes(compressed.view_of())
+
+    b.entries.push(BuiltEntry {
+        name: move name_bytes,
+        method: METHOD_DEFLATE,
+        crc32: crc,
+        comp_size: comp_sz,
+        uncomp_size: uncomp_sz,
+        local_offset: local_offset,
+    })
+}
+
+pub fn ZipBuilder.finish(move b: ZipBuilder) -> Vec<u8> {
+    let cd_offset = b.out.len().to_u32()
+    let i = 0
+    while i < b.entries.len() {
+        let e = b.entries[i]
+        b.out.push_u32_le(SIG_CENTRAL)
+        b.out.push_u16_le(20) // version made by
+        b.out.push_u16_le(20) // version needed
+        b.out.push_u16_le(0)  // flags
+        b.out.push_u16_le(e.method)
+        b.out.push_u16_le(0)  // mod time
+        b.out.push_u16_le(0)  // mod date
+        b.out.push_u32_le(e.crc32)
+        b.out.push_u32_le(e.comp_size)
+        b.out.push_u32_le(e.uncomp_size)
+        b.out.push_u16_le(e.name.len().to_u16())
+        b.out.push_u16_le(0)  // extra len
+        b.out.push_u16_le(0)  // comment len
+        b.out.push_u16_le(0)  // disk start
+        b.out.push_u16_le(0)  // internal attr
+        b.out.push_u32_le(0)  // external attr
+        b.out.push_u32_le(e.local_offset)
+        b.out.push_bytes(e.name.view_of())
+        i = i + 1
+    }
+    let cd_size = (b.out.len().to_u32()) - cd_offset
+    let count = b.entries.len().to_u16()
+
+    b.out.push_u32_le(SIG_EOCD)
+    b.out.push_u16_le(0) // disk number
+    b.out.push_u16_le(0) // cd start disk
+    b.out.push_u16_le(count)
+    b.out.push_u16_le(count)
+    b.out.push_u32_le(cd_size)
+    b.out.push_u32_le(cd_offset)
+    b.out.push_u16_le(0) // comment len
+
+    std.bytes.Bytes.into_vec(move b.out)
+}
+
+test "zip roundtrip stored and deflated" {
+    let zb = ZipBuilder.new()
+    zb.add_stored("mimetype", std.bytes.of_str("application/epub+zip").view_of())
+    zb.add_deflated("hello.txt", std.bytes.of_str("Hello, Blood EPUB! Hello, Blood EPUB!").view_of())
+    let raw = zb.finish()
+
+    let archive = ZipArchive.open(move raw)?
+    assert archive.entry_count() == 2
+    assert archive.read_entry_text("mimetype")? == "application/epub+zip"
+    assert archive.read_entry_text("hello.txt")? == "Hello, Blood EPUB! Hello, Blood EPUB!"
+}
