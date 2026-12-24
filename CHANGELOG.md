@@ -2,6 +2,16 @@
 
 All notable changes to **`caliblood`** will be documented in this file.
 
+## [0.5.0] - 2026-12-24
+
+### Added
+- **Pure-Blood KFX writer & export** (`kfx_writer.blood`) — clean-room Amazon Ion 1.0 binary encoder & KFX v2 `CONT`/`ENTY` container writer supporting `EPUB/TXT/MD → KFX` with metadata, content body, `SYM_NAVIGATION_TOC (389)`, and cover image. Verified readable by both `caliblood` and `ebook-rs`.
+- **EPUB validator** (`reader_ext.blood`) — `caliblood validate <file.epub> [--json]` checking `mimetype` ordering/compression/value, OPF required metadata (`dc:title`, `dc:language`, `dc:identifier`), spine & manifest file existence, and TOC presence.
+- **HTML/XHTML sanitizer** (`reader_ext.blood`) — `sanitize_html` stripping `<script>`, `<iframe>`, `<object>`, `<embed>`, `<applet>`, inline `on*=` handlers, and `javascript:` URLs.
+- **Reader analytics, locations, CFI & fingerprint** (`reader_ext.blood`) — `caliblood analytics <file> [--json]` computing word/char counts, 250 wpm reading time, Kindle-style 128-byte locations, EPUB CFIs, and FNV-1a 64-bit fingerprint.
+- **RAG chunker** (`reader_ext.blood`) — `caliblood rag <file> [max_tokens] [--json]` producing token-bounded chunks with chapter index and CFI.
+- **Unit tests** — added 3 tests (`kfx writer roundtrip`, `sanitize_html`, `analytics and rag chunking`) — **16/16 passing**.
+
 ## [0.4.0] - 2026-12-24
 
 ### Added

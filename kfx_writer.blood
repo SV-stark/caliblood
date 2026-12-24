@@ -1,0 +1,337 @@
+namespace caliblood.kfx_writer
+
+// Clean-room Amazon Ion 1.0 binary encoder & KFX v2 CONT container writer.
+// Emits valid Ion 1.0 BVM + CONT/ENTY packages readable by both caliblood and ebook-rs.
+
+pub fn write_var_uint(mut out: std.bytes.Bytes, val: u64) {
+    let tmp = Vec.with_capacity<u8>(10)
+    let v = val
+    loop {
+        tmp.push((v & 0x7F).to_u8())
+        v = v >> 7
+        if v == 0 { break }
+    }
+    let i = tmp.len()
+    while i > 0 {
+        i = i - 1
+        let b = tmp[i]
+        if i == 0 { b = b | 0x80 }
+        out.push_byte(b)
+    }
+}
+
+fn write_uint_be_bytes(val: u64) -> Vec<u8> {
+    let out = Vec.new<u8>()
+    if val == 0 { return out }
+    let tmp = Vec.new<u8>()
+    let v = val
+    while v > 0 {
+        tmp.push((v & 0xFF).to_u8())
+        v = v >> 8
+    }
+    let i = tmp.len()
+    while i > 0 {
+        i = i - 1
+        out.push(tmp[i])
+    }
+    out
+}
+
+fn write_typed_header(mut out: std.bytes.Bytes, type_code: u8, len: u64) {
+    if len < 14 {
+        out.push_byte((type_code << 4) | len.to_u8())
+    } else {
+        out.push_byte((type_code << 4) | 0x0E)
+        write_var_uint(mut out, len)
+    }
+}
+
+pub fn encode_ion_int(mut out: std.bytes.Bytes, val: u64) {
+    let be = write_uint_be_bytes(val)
+    write_typed_header(mut out, 0x2, be.len())
+    out.push_bytes(be.view_of())
+}
+
+pub fn encode_ion_symbol(mut out: std.bytes.Bytes, sym_id: u64) {
+    let be = write_uint_be_bytes(sym_id)
+    write_typed_header(mut out, 0x7, be.len())
+    out.push_bytes(be.view_of())
+}
+
+pub fn encode_ion_str(mut out: std.bytes.Bytes, s: str) {
+    let bytes = std.bytes.of_str(s)
+    write_typed_header(mut out, 0x8, bytes.len())
+    out.push_bytes(bytes.view_of())
+}
+
+pub fn encode_ion_struct_bytes(mut out: std.bytes.Bytes, body: [u8]) {
+    write_typed_header(mut out, 0xD, body.len())
+    out.push_bytes(body)
+}
+
+pub fn encode_ion_list_bytes(mut out: std.bytes.Bytes, body: [u8]) {
+    write_typed_header(mut out, 0xB, body.len())
+    out.push_bytes(body)
+}
+
+pub fn encode_ion_bvm(mut out: std.bytes.Bytes) {
+    out.push_byte(0xE0)
+    out.push_byte(0x01)
+    out.push_byte(0x00)
+    out.push_byte(0xEA)
+}
+
+fn wrap_enty(ion_payload: [u8]) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    // Minimal 12-byte ENTY header ("ENTY" + ver=1u16 + hdr_len=12u16 + 0u32)
+    out.push_byte(69); out.push_byte(78); out.push_byte(84); out.push_byte(89)
+    out.push_u16_le(1)
+    out.push_u16_le(12)
+    out.push_u32_le(0)
+    out.push_bytes(ion_payload)
+    std.bytes.Bytes.into_vec(move out)
+}
+
+fn kv_entry(key: str, val: str) -> Vec<u8> {
+    let inner = std.bytes.Bytes.new()
+    write_var_uint(mut inner, 493u64)
+    encode_ion_str(mut inner, key)
+    write_var_uint(mut inner, 494u64)
+    encode_ion_str(mut inner, val)
+    let out = std.bytes.Bytes.new()
+    encode_ion_struct_bytes(mut out, inner.view_of())
+    std.bytes.Bytes.into_vec(move out)
+}
+
+fn build_book_metadata_enty(meta: caliblood.epub.Metadata) -> Vec<u8> {
+    let entries = std.bytes.Bytes.new()
+    if !meta.title.is_empty() {
+        let e = kv_entry("title", meta.title)
+        entries.push_bytes(e.view_of())
+    }
+    let ai = 0
+    while ai < meta.creators.len() {
+        let e = kv_entry("author", meta.creators[ai])
+        entries.push_bytes(e.view_of())
+        ai = ai + 1
+    }
+    if !meta.publisher.is_empty() {
+        let e = kv_entry("publisher", meta.publisher)
+        entries.push_bytes(e.view_of())
+    }
+    if !meta.language.is_empty() {
+        let e = kv_entry("language", meta.language)
+        entries.push_bytes(e.view_of())
+    }
+    if !meta.description.is_empty() {
+        let e = kv_entry("description", meta.description)
+        entries.push_bytes(e.view_of())
+    }
+    if !meta.identifier.is_empty() {
+        let e = kv_entry("book_id", meta.identifier)
+        entries.push_bytes(e.view_of())
+    }
+    if !meta.isbn.is_empty() {
+        let e = kv_entry("ASIN", meta.isbn)
+        entries.push_bytes(e.view_of())
+    }
+
+    let list_buf = std.bytes.Bytes.new()
+    encode_ion_list_bytes(mut list_buf, entries.view_of())
+
+    let cat_inner = std.bytes.Bytes.new()
+    write_var_uint(mut cat_inner, 492u64)
+    cat_inner.push_bytes(list_buf.view_of())
+    let cat_buf = std.bytes.Bytes.new()
+    encode_ion_struct_bytes(mut cat_buf, cat_inner.view_of())
+
+    let cats_list = std.bytes.Bytes.new()
+    encode_ion_list_bytes(mut cats_list, cat_buf.view_of())
+
+    let root_inner = std.bytes.Bytes.new()
+    write_var_uint(mut root_inner, 491u64)
+    root_inner.push_bytes(cats_list.view_of())
+
+    let ion = std.bytes.Bytes.new()
+    encode_ion_bvm(mut ion)
+    encode_ion_struct_bytes(mut ion, root_inner.view_of())
+    wrap_enty(ion.view_of())
+}
+
+fn build_content_body_enty(paragraphs: Vec<str>) -> Vec<u8> {
+    let items = std.bytes.Bytes.new()
+    let i = 0
+    while i < paragraphs.len() {
+        let t = paragraphs[i].trim()
+        if !t.is_empty() {
+            encode_ion_str(mut items, t)
+        }
+        i = i + 1
+    }
+    let list_buf = std.bytes.Bytes.new()
+    encode_ion_list_bytes(mut list_buf, items.view_of())
+
+    let root_inner = std.bytes.Bytes.new()
+    write_var_uint(mut root_inner, 146u64) // content_list
+    root_inner.push_bytes(list_buf.view_of())
+
+    let ion = std.bytes.Bytes.new()
+    encode_ion_bvm(mut ion)
+    encode_ion_struct_bytes(mut ion, root_inner.view_of())
+    wrap_enty(ion.view_of())
+}
+
+fn build_nav_toc_enty(labels: Vec<str>) -> Vec<u8> {
+    let units = std.bytes.Bytes.new()
+    let i = 0
+    while i < labels.len() {
+        let lbl_inner = std.bytes.Bytes.new()
+        write_var_uint(mut lbl_inner, 244u64)
+        encode_ion_str(mut lbl_inner, labels[i])
+        let lbl_struct = std.bytes.Bytes.new()
+        encode_ion_struct_bytes(mut lbl_struct, lbl_inner.view_of())
+
+        let unit_inner = std.bytes.Bytes.new()
+        write_var_uint(mut unit_inner, 241u64)
+        unit_inner.push_bytes(lbl_struct.view_of())
+        let unit_struct = std.bytes.Bytes.new()
+        encode_ion_struct_bytes(mut unit_struct, unit_inner.view_of())
+        units.push_bytes(unit_struct.view_of())
+        i = i + 1
+    }
+    let entries_list = std.bytes.Bytes.new()
+    encode_ion_list_bytes(mut entries_list, units.view_of())
+
+    let cont_inner = std.bytes.Bytes.new()
+    write_var_uint(mut cont_inner, 235u64)
+    encode_ion_symbol(mut cont_inner, 212u64) // toc
+    write_var_uint(mut cont_inner, 247u64)
+    cont_inner.push_bytes(entries_list.view_of())
+    let cont_struct = std.bytes.Bytes.new()
+    encode_ion_struct_bytes(mut cont_struct, cont_inner.view_of())
+
+    let cont_list = std.bytes.Bytes.new()
+    encode_ion_list_bytes(mut cont_list, cont_struct.view_of())
+
+    let order_inner = std.bytes.Bytes.new()
+    write_var_uint(mut order_inner, 392u64)
+    order_inner.push_bytes(cont_list.view_of())
+    let order_struct = std.bytes.Bytes.new()
+    encode_ion_struct_bytes(mut order_struct, order_inner.view_of())
+
+    let ion = std.bytes.Bytes.new()
+    encode_ion_bvm(mut ion)
+    encode_ion_list_bytes(mut ion, order_struct.view_of())
+    wrap_enty(ion.view_of())
+}
+
+struct EntEntry {
+    entity_id: u32
+    type_id: u32
+    offset: u64
+    length: u64
+}
+
+pub fn build_kfx(
+    meta: caliblood.epub.Metadata,
+    paragraphs: Vec<str>,
+    toc_labels: Vec<str>,
+    cover_bytes: Option<Vec<u8>>,
+) -> Vec<u8> {
+    let payload = std.bytes.Bytes.new()
+    let entries = Vec.new<EntEntry>()
+    let next_id: u32 = 860
+
+    // 1. Book metadata entity ($490)
+    let meta_enty = build_book_metadata_enty(meta)
+    entries.push(EntEntry { entity_id: next_id, type_id: 490u32, offset: payload.len(), length: meta_enty.len() })
+    payload.push_bytes(meta_enty.view_of())
+    next_id = next_id + 1
+
+    // 2. Content body entity ($145)
+    let body_enty = build_content_body_enty(paragraphs)
+    entries.push(EntEntry { entity_id: next_id, type_id: 145u32, offset: payload.len(), length: body_enty.len() })
+    payload.push_bytes(body_enty.view_of())
+    next_id = next_id + 1
+
+    // 3. Navigation TOC entity ($389)
+    if !toc_labels.is_empty() {
+        let nav_enty = build_nav_toc_enty(toc_labels)
+        entries.push(EntEntry { entity_id: next_id, type_id: 389u32, offset: payload.len(), length: nav_enty.len() })
+        payload.push_bytes(nav_enty.view_of())
+        next_id = next_id + 1
+    }
+
+    // 4. Optional cover image ($412)
+    if cover_bytes is Option.Some(cb) {
+        let img_enty = wrap_enty(cb.view_of())
+        entries.push(EntEntry { entity_id: next_id, type_id: 412u32, offset: payload.len(), length: img_enty.len() })
+        payload.push_bytes(img_enty.view_of())
+    }
+
+    // Build Ion container info struct pointing to the 24-byte index table
+    let idx_bytes_len: u64 = entries.len() * 24
+    let info_inner = std.bytes.Bytes.new()
+    write_var_uint(mut info_inner, 413u64) // index_table_offset
+    encode_ion_int(mut info_inner, 18u64)
+    write_var_uint(mut info_inner, 414u64) // index_table_length
+    encode_ion_int(mut info_inner, idx_bytes_len)
+
+    let info_ion = std.bytes.Bytes.new()
+    encode_ion_bvm(mut info_ion)
+    encode_ion_struct_bytes(mut info_ion, info_inner.view_of())
+
+    let header_len: u64 = 18 + idx_bytes_len + info_ion.len()
+    let info_off: u64 = 18 + idx_bytes_len
+
+    let out = std.bytes.Bytes.new()
+    // 18-byte CONT header
+    out.push_byte(67); out.push_byte(79); out.push_byte(78); out.push_byte(84) // "CONT"
+    out.push_u16_le(2)
+    out.push_u32_le(header_len.to_u32())
+    out.push_u32_le(info_off.to_u32())
+    out.push_u32_le(info_ion.len().to_u32())
+
+    // 24-byte index table entries
+    let i = 0
+    while i < entries.len() {
+        let e = entries[i]
+        out.push_u32_le(e.entity_id)
+        out.push_u32_le(e.type_id)
+        out.push_u64_le(e.offset)
+        out.push_u64_le(e.length)
+        i = i + 1
+    }
+
+    // Ion container info block + payload
+    out.push_bytes(info_ion.view_of())
+    out.push_bytes(payload.view_of())
+    std.bytes.Bytes.into_vec(move out)
+}
+
+test "kfx writer roundtrip through kfx reader" {
+    let meta = caliblood.epub.Metadata.empty()
+    meta.title = "Exported KFX Book"
+    meta.creators.push("Blood Author")
+    meta.language = "en"
+    meta.publisher = "Blood Press"
+
+    let paras = Vec.new<str>()
+    paras.push("Chapter 1")
+    paras.push("First paragraph of our exported KFX book.")
+    paras.push("Second paragraph with UTF-8 \u{2014} em-dash.")
+
+    let toc = Vec.new<str>()
+    toc.push("Chapter 1")
+
+    let kfx_bytes = build_kfx(meta, paras, toc, Option.None)
+    assert caliblood.kfx.is_kfx(kfx_bytes.view_of())
+
+    let book = caliblood.kfx.KfxBook.open(kfx_bytes.view_of())?
+    assert book.is_ion
+    assert book.metadata.title == "Exported KFX Book"
+    assert book.metadata.creators[0] == "Blood Author"
+    assert book.paragraphs.len() == 3
+    assert book.toc_labels.len() == 1
+    assert book.toc_labels[0] == "Chapter 1"
+}

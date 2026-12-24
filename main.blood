@@ -24,8 +24,11 @@ fn print_usage() needs { std.sys.Stdio } fails { std.sys.IoError } {
     writeln("  caliblood toc <file> [--json]                List Table of Contents (EPUB/KFX)")?
     writeln("  caliblood chapter <file> <idx> [--html|--md|--json]  Extract chapter content")?
     writeln("  caliblood search <file> <query> [--json] [--limit N] Full-text search inside a book")?
+    writeln("  caliblood validate <file.epub> [--json]      Validate EPUB structure & metadata")?
+    writeln("  caliblood analytics <file> [--json]          Word count, reading time, locations, CFI, fingerprint")?
+    writeln("  caliblood rag <file> [max_tokens] [--json]   Token-bounded chunks for LLM/RAG pipelines")?
     writeln("  caliblood polish <in.epub> [out.epub] [...]  Polish EPUB (--upgrade-epub3, --smarten, --remove-unused)")?
-    writeln("  caliblood convert <in> <out> [options]       Convert EPUB/KFX/AZW3/MOBI <-> TXT/HTML/MD, CBZ -> EPUB")?
+    writeln("  caliblood convert <in> <out> [options]       Convert EPUB/KFX/AZW3/MOBI <-> TXT/HTML/MD/KFX, CBZ -> EPUB")?
     writeln("  caliblood <file.epub>                       Shortcut for 'meta <file.epub>'")?
     writeln("")?
     writeln("Meta options:")?
@@ -459,6 +462,29 @@ fn cmd_convert(args: Vec<str>) needs { std.sys.Fs, std.sys.Stdio } fails { std.s
                 return ()
             }
         }
+        if out_low.ends_with(".kfx") {
+            let paras = Vec.new<str>()
+            let toc_l = Vec.new<str>()
+            let ti: u64 = 0
+            while ti < book.toc.len() { toc_l.push(book.toc[ti].label.clone()); ti = ti + 1 }
+            let ci: u64 = 0
+            while ci < book.chapter_count() {
+                let txt = try { book.chapter_text(ci)? } catch { _ => "" }
+                let ls = txt.lines()
+                let li: u64 = 0
+                while li < ls.len() {
+                    let lt = ls[li].trim()
+                    if !lt.is_empty() { paras.push(lt) }
+                    li = li + 1
+                }
+                ci = ci + 1
+            }
+            let cov = book.extract_cover()
+            let kfx_bytes = caliblood.kfx_writer.build_kfx(book.metadata, paras, toc_l, cov)
+            std.sys.Fs.write(out_path, kfx_bytes)?
+            writeln("Converted $in_path -> $out_path")?
+            return ()
+        }
         let converted = try {
             if out_low.ends_with(".txt") {
                 caliblood.convert.epub_to_txt(book)?
@@ -522,6 +548,30 @@ fn cmd_convert(args: Vec<str>) needs { std.sys.Fs, std.sys.Stdio } fails { std.s
         return ()
     }
 
+    if out_low.ends_with(".kfx") {
+        let text = try { std.sys.Fs.read_text(in_path)? } catch {
+            _ => { std.sys.Stdio.eprintln("Failed to read text file: $in_path"); return () }
+        }
+        let meta = caliblood.epub.Metadata.empty()
+        meta.title = if title.is_empty() { in_path.clone() } else { title }
+        if !authors.is_empty() { meta.creators.push(authors) }
+        meta.language = "en"
+        let paras = Vec.new<str>()
+        let ls = text.lines()
+        let li: u64 = 0
+        while li < ls.len() {
+            let lt = ls[li].trim()
+            if !lt.is_empty() { paras.push(lt) }
+            li = li + 1
+        }
+        let toc_l = Vec.new<str>()
+        toc_l.push(meta.title.clone())
+        let kfx_bytes = caliblood.kfx_writer.build_kfx(meta, paras, toc_l, Option.None)
+        std.sys.Fs.write(out_path, kfx_bytes)?
+        writeln("Converted $in_path -> $out_path")?
+        return ()
+    }
+
     std.sys.Stdio.eprintln("convert: unsupported pair ($in_path -> $out_path)")
 }
 
@@ -542,6 +592,125 @@ fn cmd_meta_mobi_check(mbook: caliblood.mobi.MobiBook, json_out: bool) needs { s
     let kind = if mbook.is_azw3 { "AZW3/KF8" } else { "MOBI" }
     writeln("Format              : $kind (compression=${mbook.compression}, records=${mbook.record_count})")?
     writeln("Images              : ${mbook.images.len()}")?
+}
+
+fn load_chapters_text(path: str) -> Vec<str> needs { std.sys.Fs } {
+    let chs = Vec.new<str>()
+    let data = try { std.sys.Fs.read(path)? } catch { _ => return chs }
+    let low = std.text.ascii_lower_str(path)
+    if caliblood.kfx.is_kfx(data.view_of()) || low.ends_with(".kfx") {
+        let kb_opt: Option<caliblood.kfx.KfxBook> = try { Option.Some(caliblood.kfx.KfxBook.open(data.view_of())?) } catch { _ => Option.None }
+        if kb_opt is Option.Some(kb) {
+            let i: u64 = 0
+            while i < kb.chapters.len() {
+                chs.push(std.text.join(kb.chapters[i].paragraphs, "\n"))
+                i = i + 1
+            }
+        }
+    } else if caliblood.mobi.is_mobi_or_azw3(data.view_of()) || low.ends_with(".azw3") || low.ends_with(".mobi") {
+        let mb_opt: Option<caliblood.mobi.MobiBook> = try { Option.Some(caliblood.mobi.MobiBook.open(data.view_of())?) } catch { _ => Option.None }
+        if mb_opt is Option.Some(mb) {
+            chs.push(caliblood.xml.xhtml_to_text(mb.html))
+        }
+    } else {
+        let bk_opt: Option<caliblood.epub.Epub> = try { Option.Some(caliblood.epub.Epub.open(move data)?) } catch { _ => Option.None }
+        if bk_opt is Option.Some(bk) {
+            let i: u64 = 0
+            while i < bk.chapter_count() {
+                let txt = try { bk.chapter_text(i)? } catch { _ => "" }
+                chs.push(txt)
+                i = i + 1
+            }
+        }
+    }
+    chs
+}
+
+fn cmd_validate(args: Vec<str>) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    if args.len() < 2 {
+        std.sys.Stdio.eprintln("validate: usage: caliblood validate <file.epub> [--json]")
+        return ()
+    }
+    let path = args[1]
+    let json_out = false
+    let ai = 2
+    while ai < args.len() {
+        if args[ai] == "--json" { json_out = true }
+        ai = ai + 1
+    }
+    let raw = try { std.sys.Fs.read(path)? } catch {
+        std.sys.IoError { .. } => { std.sys.Stdio.eprintln("Failed to read file: $path"); return () }
+    }
+    let report = caliblood.reader_ext.validate_epub(move raw)
+    if json_out {
+        writeln(caliblood.reader_ext.validation_report_json(report))?
+    } else {
+        let status = if report.valid { "VALID" } else { "INVALID" }
+        writeln("$status: ${report.errors} error(s), ${report.warnings} warning(s)")?
+        let i: u64 = 0
+        while i < report.issues.len() {
+            let is = report.issues[i]
+            writeln("  [${is.severity}] ${is.code}: ${is.message}")?
+            i = i + 1
+        }
+    }
+}
+
+fn cmd_analytics(args: Vec<str>) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    if args.len() < 2 {
+        std.sys.Stdio.eprintln("analytics: usage: caliblood analytics <file> [--json]")
+        return ()
+    }
+    let path = args[1]
+    let json_out = false
+    let ai = 2
+    while ai < args.len() {
+        if args[ai] == "--json" { json_out = true }
+        ai = ai + 1
+    }
+    let chs = load_chapters_text(path)
+    let a = caliblood.reader_ext.compute_analytics(chs)
+    if json_out {
+        writeln(caliblood.reader_ext.analytics_json(a))?
+    } else {
+        writeln("Fingerprint     : ${std.text.fmt_hex_u64(a.fingerprint, 16)}")?
+        writeln("Chapters        : ${a.chapter_count}")?
+        writeln("Words           : ${a.total_words}")?
+        writeln("Characters      : ${a.total_chars}")?
+        writeln("Locations       : ${a.total_locations}")?
+        writeln("Est. read time  : ${a.reading_minutes} min (250 wpm)")?
+    }
+}
+
+fn cmd_rag(args: Vec<str>) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    if args.len() < 2 {
+        std.sys.Stdio.eprintln("rag: usage: caliblood rag <file> [max_tokens] [--json]")
+        return ()
+    }
+    let path = args[1]
+    let max_tokens: u64 = 400
+    let json_out = false
+    let ai = 2
+    while ai < args.len() {
+        if args[ai] == "--json" { json_out = true }
+        else {
+            max_tokens = try { std.num.parse_u64(args[ai])? } catch { _ => 400 }
+        }
+        ai = ai + 1
+    }
+    let chs = load_chapters_text(path)
+    let chunks = caliblood.reader_ext.chunk_for_rag(chs, max_tokens)
+    if json_out {
+        writeln(caliblood.reader_ext.rag_chunks_json(chunks))?
+    } else {
+        writeln("Chunks: ${chunks.len()} (max_tokens=$max_tokens)")?
+        let i: u64 = 0
+        while i < chunks.len() && i < 10 {
+            let ch = chunks[i]
+            writeln("[#${ch.id} ch=${ch.chapter} ~${ch.est_tokens}t ${ch.cfi}]")?
+            i = i + 1
+        }
+    }
 }
 
 fn cmd_toc(args: Vec<str>) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
@@ -890,6 +1059,12 @@ pub fn main() needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } 
         cmd_polish(args)?
     } else if sub == "convert" {
         cmd_convert(args)?
+    } else if sub == "validate" {
+        cmd_validate(args)?
+    } else if sub == "analytics" {
+        cmd_analytics(args)?
+    } else if sub == "rag" {
+        cmd_rag(args)?
     } else if sub == "toc" {
         cmd_toc(args)?
     } else if sub == "search" {
