@@ -11,7 +11,8 @@ Zero external C libraries required for EPUB/ZIP/XML processing — compiles to a
   - Machine-readable JSON output via `--for-machine`
 - **`meta` (`ebook-meta` parity)** — Read and write full OPF 2/3 metadata (`title`, `title-sort`, `authors`, `author-sort`, `series`, `index`, `tags`, `isbn`, `publisher`, `pubdate`, `language`, `comments`, `rating`), plus cover extraction (`--get-cover`) and replacement (`--cover`)
 - **`polish` (`ebook-polish` parity)** — Upgrade EPUB 2 → 3 (`--upgrade-epub3`), smarten punctuation (`--smarten`), and strip unused archive files (`--remove-unused`)
-- **`convert` (`ebook-convert` core)** — Convert `EPUB ↔ TXT / MD / HTML` and `CBZ → EPUB`
+- **`convert` (`ebook-convert` core)** — Convert `EPUB ↔ TXT / MD / HTML`, `KFX → EPUB / TXT / MD / HTML`, and `CBZ → EPUB`
+- **`kfx`** — Pure-Blood Amazon Ion 1.0 binary decoder & KFX (`CONT`/`ENTY`) container reader with metadata, chapter splitting, TOC, and image/cover extraction
 - **`chapter`** — Extract any chapter by spine index as plain text
 
 ## Benchmark (Release vs `ebook-rs` 0.23.1)
@@ -59,6 +60,7 @@ See [USAGE.md](USAGE.md) for the full command reference and [CHANGELOG.md](CHANG
 - `zip.blood` — ZIP reader/writer (STORE & DEFLATE via `std.compress.deflate` + CRC-32 verification)
 - `xml.blood` — XML/XHTML parser, entity decoder, XML escaper, smart punctuation, HTML → text/Markdown
 - `epub.blood` — EPUB 2/3 OPF metadata reader/writer, TOC (`nav.xhtml` & `toc.ncx`), cover handling, polish repackager
-- `convert.blood` — `EPUB ↔ TXT / MD / HTML` and `CBZ → EPUB`
+- `convert.blood` — `EPUB ↔ TXT / MD / HTML`, `KFX → EPUB / TXT / MD / HTML`, and `CBZ → EPUB`
+- `kfx.blood` — Clean-room Amazon Ion 1.0 decoder, KFX `CONT`/`ENTY` parser, chapter/TOC grouping, and media/cover extraction
 - `calibredb.blood` — Calibre `metadata.db` CLI operations
 - `main.blood` — Unified CLI entrypoint

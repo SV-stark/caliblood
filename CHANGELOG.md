@@ -2,6 +2,15 @@
 
 All notable changes to **`caliblood`** will be documented in this file.
 
+## [0.2.0] - 2026-12-24
+
+### Added
+- **Pure-Blood KFX parser & Ion 1.0 decoder** (`kfx.blood`) — clean-room Amazon Ion 1.0 binary decoder (VarUInt, Null, Bool, Int, Decimal, Symbol, String, Blob, List/SExp, Struct incl. sorted `0xD1`, Annotated `0xE`), `CONT` container parser, DRM marker detection, doc symbol table parsing, and `ENTY` header stripping.
+- **KFX metadata & content extraction** — reads `title`, `author`, `publisher`, `language`, `description`, `ASIN`/`book_id`, `content_list`, and storyline/section fragments.
+- **KFX chapter splitting, TOC & media/cover extraction** — groups paragraphs into chapters, generates TOC entries, and extracts raw embedded images (JPEG/PNG/GIF/WebP/BMP) with cover detection.
+- **KFX conversions** — `caliblood convert book.kfx out.epub|out.txt|out.md|out.html` and `caliblood meta book.kfx`.
+- **Unit test** — added `ion decodes sorted struct 0xD1` (10/10 passing).
+
 ## [0.1.0] - 2026-12-24
 
 ### Added

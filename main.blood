@@ -22,7 +22,7 @@ fn print_usage() needs { std.sys.Stdio } fails { std.sys.IoError } {
     writeln("  caliblood calibredb <cmd> [options]         Calibre library CLI (list/search/show_metadata/...)")?
     writeln("  caliblood meta <file.epub> [options]        Read or update metadata (ebook-meta parity)")?
     writeln("  caliblood polish <in.epub> [out.epub] [...] Polish EPUB (--upgrade-epub3, --smarten, --remove-unused)")?
-    writeln("  caliblood convert <in> <out> [options]      Convert EPUB <-> TXT/HTML/MD, CBZ -> EPUB")?
+    writeln("  caliblood convert <in> <out> [options]      Convert EPUB/KFX <-> TXT/HTML/MD, CBZ -> EPUB")?
     writeln("  caliblood chapter <file.epub> <index>       Print chapter plain text")?
     writeln("  caliblood <file.epub>                       Shortcut for 'meta <file.epub>'")?
     writeln("")?
@@ -133,6 +133,46 @@ fn cmd_meta(args: Vec<str>, start_idx: u64) needs { std.sys.Fs, std.sys.Stdio } 
             std.sys.Stdio.eprintln("Failed to read file: $path")
             return ()
         }
+    }
+    if caliblood.kfx.is_kfx(data.view_of()) || std.text.ascii_lower_str(path).ends_with(".kfx") {
+        let kbook = try {
+            caliblood.kfx.KfxBook.open(data.view_of())?
+        } catch {
+            caliblood.kfx.KfxError.DrmProtected => {
+                std.sys.Stdio.eprintln("KFX error: book is DRM-protected")
+                return ()
+            }
+            caliblood.kfx.KfxError.BadFormat { msg } => {
+                std.sys.Stdio.eprintln("KFX error: $msg")
+                return ()
+            }
+            caliblood.kfx.KfxError.Truncated { at } => {
+                std.sys.Stdio.eprintln("KFX error: truncated at byte $at")
+                return ()
+            }
+        }
+        let m = kbook.metadata
+        writeln("Title               : ${m.title}")?
+        if !m.creators.is_empty() { writeln("Author(s)           : ${std.text.join(m.creators, " & ")}")? }
+        if !m.publisher.is_empty() { writeln("Publisher           : ${m.publisher}")? }
+        if !m.language.is_empty() { writeln("Languages           : ${m.language}")? }
+        if !m.identifier.is_empty() { writeln("Identifiers         : ${m.identifier}")? }
+        if !m.description.is_empty() { writeln("Comments            : ${m.description}")? }
+        writeln("Format              : KFX (v${kbook.version}, ion=${kbook.is_ion})")?
+        writeln("Entities            : ${kbook.entity_count}")?
+        writeln("Chapters            : ${kbook.chapters.len()}")?
+        writeln("Images              : ${kbook.media.len()}")?
+        writeln("Paragraphs          : ${kbook.paragraphs.len()}")?
+        if !kbook.toc_labels.is_empty() {
+            writeln("")?
+            writeln("Table of Contents:")?
+            let ti = 0
+            while ti < kbook.toc_labels.len() {
+                writeln("  [$ti] ${kbook.toc_labels[ti]}")?
+                ti = ti + 1
+            }
+        }
+        return ()
     }
     let book = try {
         caliblood.epub.Epub.open(move data)?
@@ -270,6 +310,54 @@ fn cmd_convert(args: Vec<str>) needs { std.sys.Fs, std.sys.Stdio } fails { std.s
     let in_low = std.text.ascii_lower_str(in_path)
     let out_low = std.text.ascii_lower_str(out_path)
 
+    if in_low.ends_with(".kfx") || in_low.ends_with(".azw8") {
+        let data = try {
+            std.sys.Fs.read(in_path)?
+        } catch {
+            std.sys.IoError { .. } => {
+                std.sys.Stdio.eprintln("Failed to read KFX file: $in_path")
+                return ()
+            }
+        }
+        let kbook = try {
+            caliblood.kfx.KfxBook.open(data.view_of())?
+        } catch {
+            caliblood.kfx.KfxError.DrmProtected => {
+                std.sys.Stdio.eprintln("KFX error: book is DRM-protected")
+                return ()
+            }
+            caliblood.kfx.KfxError.BadFormat { msg } => {
+                std.sys.Stdio.eprintln("KFX error: $msg")
+                return ()
+            }
+            caliblood.kfx.KfxError.Truncated { at } => {
+                std.sys.Stdio.eprintln("KFX error: truncated at byte $at")
+                return ()
+            }
+        }
+        if out_low.ends_with(".epub") {
+            let epub_bytes = caliblood.convert.kfx_to_epub(kbook, title, authors)
+            std.sys.Fs.write(out_path, epub_bytes)?
+            writeln("Converted $in_path -> $out_path")?
+            return ()
+        } else if out_low.ends_with(".txt") {
+            std.sys.write_text(out_path, caliblood.kfx.kfx_to_txt(kbook))?
+            writeln("Converted $in_path -> $out_path")?
+            return ()
+        } else if out_low.ends_with(".md") || out_low.ends_with(".markdown") {
+            std.sys.write_text(out_path, caliblood.kfx.kfx_to_markdown(kbook))?
+            writeln("Converted $in_path -> $out_path")?
+            return ()
+        } else if out_low.ends_with(".html") || out_low.ends_with(".htm") {
+            std.sys.write_text(out_path, caliblood.kfx.kfx_to_html(kbook))?
+            writeln("Converted $in_path -> $out_path")?
+            return ()
+        } else {
+            std.sys.Stdio.eprintln("convert: unsupported target format for $out_path (use .epub, .txt, .html, or .md)")
+            return ()
+        }
+    }
+
     if in_low.ends_with(".epub") {
         let data = try {
             std.sys.Fs.read(in_path)?
@@ -374,6 +462,46 @@ fn cmd_chapter(args: Vec<str>) needs { std.sys.Fs, std.sys.Stdio } fails { std.s
             std.sys.Stdio.eprintln("Failed to read file: $path")
             return ()
         }
+    }
+    if caliblood.kfx.is_kfx(data.view_of()) || std.text.ascii_lower_str(path).ends_with(".kfx") {
+        let kbook = try {
+            caliblood.kfx.KfxBook.open(data.view_of())?
+        } catch {
+            caliblood.kfx.KfxError.DrmProtected => {
+                std.sys.Stdio.eprintln("KFX error: book is DRM-protected")
+                return ()
+            }
+            caliblood.kfx.KfxError.BadFormat { msg } => {
+                std.sys.Stdio.eprintln("KFX error: $msg")
+                return ()
+            }
+            caliblood.kfx.KfxError.Truncated { at } => {
+                std.sys.Stdio.eprintln("KFX error: truncated at byte $at")
+                return ()
+            }
+        }
+        let m = kbook.metadata
+        writeln("Title               : ${m.title}")?
+        if !m.creators.is_empty() { writeln("Author(s)           : ${std.text.join(m.creators, " & ")}")? }
+        if !m.publisher.is_empty() { writeln("Publisher           : ${m.publisher}")? }
+        if !m.language.is_empty() { writeln("Languages           : ${m.language}")? }
+        if !m.identifier.is_empty() { writeln("Identifiers         : ${m.identifier}")? }
+        if !m.description.is_empty() { writeln("Comments            : ${m.description}")? }
+        writeln("Format              : KFX (v${kbook.version}, ion=${kbook.is_ion})")?
+        writeln("Entities            : ${kbook.entity_count}")?
+        writeln("Chapters            : ${kbook.chapters.len()}")?
+        writeln("Images              : ${kbook.media.len()}")?
+        writeln("Paragraphs          : ${kbook.paragraphs.len()}")?
+        if !kbook.toc_labels.is_empty() {
+            writeln("")?
+            writeln("Table of Contents:")?
+            let ti = 0
+            while ti < kbook.toc_labels.len() {
+                writeln("  [$ti] ${kbook.toc_labels[ti]}")?
+                ti = ti + 1
+            }
+        }
+        return ()
     }
     let book = try {
         caliblood.epub.Epub.open(move data)?

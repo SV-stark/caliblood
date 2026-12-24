@@ -1,0 +1,851 @@
+namespace caliblood.kfx
+
+// Standard Amazon KFX (Kindle Format 10) Symbol Table IDs
+pub const SYM_CONTENT_BODY: u32 = 145
+pub const SYM_METADATA_RECORD: u32 = 258
+pub const SYM_STORYLINE_FRAGMENT: u32 = 259
+pub const SYM_SECTION_BLOCK: u32 = 260
+pub const SYM_NAVIGATION_TOC: u32 = 389
+pub const SYM_RAW_MEDIA_RESOURCE: u32 = 412
+pub const SYM_INDEX_TABLE_OFFSET: u64 = 413
+pub const SYM_INDEX_TABLE_LENGTH: u64 = 414
+pub const SYM_DOC_SYMBOL_OFFSET: u64 = 415
+pub const SYM_DOC_SYMBOL_LENGTH: u64 = 416
+pub const SYM_RAW_MEDIA_ALT: u32 = 417
+pub const SYM_BOOK_METADATA: u32 = 490
+pub const SYM_DOCUMENT_DATA: u32 = 538
+
+const KFX_HEADER_LEN: u64 = 18
+
+pub enum KfxError {
+    BadFormat { msg: str }
+    DrmProtected
+    Truncated { at: u64 }
+}
+
+// ---------------------------------------------------------------------------
+// Clean-room Amazon Ion 1.0 binary decoder
+// ---------------------------------------------------------------------------
+
+pub enum IonValue {
+    Null
+    Bool { val: bool }
+    Int { val: i64 }
+    Decimal { raw: Vec<u8> }
+    Symbol { id: u64 }
+    Str { val: str }
+    Blob { raw: Vec<u8> }
+    List { items: Vec<IonValue> }
+    Struct { fields: Vec<IonField> }
+    Annotated { annots: Vec<u64>, inner: Vec<IonValue> }
+}
+
+pub struct IonField {
+    pub key: u64
+    pub value: IonValue
+}
+
+pub fn IonValue.as_str(v: IonValue) -> Option<str> {
+    match v {
+        IonValue.Str { val } => Option.Some(val.clone()),
+        IonValue.Annotated { annots: _, inner } => if inner.is_empty() { Option.None } else { inner[0].as_str() },
+        _ => Option.None,
+    }
+}
+
+pub fn IonValue.as_u64(v: IonValue) -> Option<u64> {
+    match v {
+        IonValue.Int { val } => if val >= 0 { Option.Some(val.to_u64()) } else { Option.None },
+        IonValue.Symbol { id } => Option.Some(id),
+        IonValue.Annotated { annots: _, inner } => if inner.is_empty() { Option.None } else { inner[0].as_u64() },
+        _ => Option.None,
+    }
+}
+
+pub fn IonValue.as_symbol(v: IonValue) -> Option<u64> {
+    match v {
+        IonValue.Symbol { id } => Option.Some(id),
+        IonValue.Annotated { annots: _, inner } => if inner.is_empty() { Option.None } else { inner[0].as_symbol() },
+        _ => Option.None,
+    }
+}
+
+pub fn IonValue.field(v: IonValue, field_sym: u64) -> Option<IonValue> {
+    match v {
+        IonValue.Struct { fields } => {
+            let i = 0
+            while i < fields.len() {
+                if fields[i].key == field_sym {
+                    return Option.Some(fields[i].value.dup())
+                }
+                i = i + 1
+            }
+            Option.None
+        }
+        IonValue.Annotated { annots: _, inner } => if inner.is_empty() { Option.None } else { inner[0].field(field_sym) },
+        _ => Option.None,
+    }
+}
+
+pub fn IonValue.dup(v: IonValue) -> IonValue {
+    match v {
+        IonValue.Null => IonValue.Null,
+        IonValue.Bool { val } => IonValue.Bool { val: val },
+        IonValue.Int { val } => IonValue.Int { val: val },
+        IonValue.Decimal { raw } => {
+            let out = Vec.with_capacity<u8>(raw.len())
+            let i = 0
+            while i < raw.len() { out.push(raw[i]); i = i + 1 }
+            IonValue.Decimal { raw: move out }
+        }
+        IonValue.Symbol { id } => IonValue.Symbol { id: id },
+        IonValue.Str { val } => IonValue.Str { val: val.clone() },
+        IonValue.Blob { raw } => {
+            let out = Vec.with_capacity<u8>(raw.len())
+            let i = 0
+            while i < raw.len() { out.push(raw[i]); i = i + 1 }
+            IonValue.Blob { raw: move out }
+        }
+        IonValue.List { items } => {
+            let out = Vec.with_capacity<IonValue>(items.len())
+            let i = 0
+            while i < items.len() { out.push(items[i].dup()); i = i + 1 }
+            IonValue.List { items: move out }
+        }
+        IonValue.Struct { fields } => {
+            let out = Vec.with_capacity<IonField>(fields.len())
+            let i = 0
+            while i < fields.len() {
+                out.push(IonField { key: fields[i].key, value: fields[i].value.dup() })
+                i = i + 1
+            }
+            IonValue.Struct { fields: move out }
+        }
+        IonValue.Annotated { annots, inner } => {
+            let oa = Vec.with_capacity<u64>(annots.len())
+            let i = 0
+            while i < annots.len() { oa.push(annots[i]); i = i + 1 }
+            let oi = Vec.with_capacity<IonValue>(inner.len())
+            let j = 0
+            while j < inner.len() { oi.push(inner[j].dup()); j = j + 1 }
+            IonValue.Annotated { annots: move oa, inner: move oi }
+        }
+    }
+}
+
+fn is_ion_bvm(data: [u8]) -> bool {
+    data.len() >= 4 && data[0] == 0xE0 && data[1] == 0x01 && data[2] == 0x00 && data[3] == 0xEA
+}
+
+fn read_var_uint(data: [u8], start: u64) -> (u64, u64) fails { KfxError } {
+    let val: u64 = 0
+    let i: u64 = 0
+    while start + i < data.len() {
+        if i >= 9 {
+            fail KfxError.BadFormat { msg: "Ion VarUInt overflow" }
+        }
+        let b = data[start + i]
+        val = (val << 7) | (b & 0x7F).to_u64()
+        i = i + 1
+        if (b & 0x80) != 0 {
+            return (val, i)
+        }
+    }
+    fail KfxError.Truncated { at: start }
+}
+
+fn read_uint_be(data: [u8], start: u64, len: u64) -> u64 {
+    let v: u64 = 0
+    let i: u64 = 0
+    while i < len {
+        v = (v << 8) | data[start + i].to_u64()
+        i = i + 1
+    }
+    v
+}
+
+fn copy_slice(data: [u8], start: u64, len: u64) -> Vec<u8> {
+    let out = Vec.with_capacity<u8>(len)
+    let i: u64 = 0
+    while i < len {
+        out.push(data[start + i])
+        i = i + 1
+    }
+    out
+}
+
+fn decode_value(data: [u8], start: u64, end: u64, depth: u64) -> (IonValue, u64) fails { KfxError } {
+    if depth > 64 {
+        fail KfxError.BadFormat { msg: "Ion nesting depth exceeded" }
+    }
+    if start >= end {
+        fail KfxError.Truncated { at: start }
+    }
+    let header = data[start]
+    let type_code = header >> 4
+    let nibble = header & 0x0F
+    let pos = start + 1
+
+    if nibble == 0x0F {
+        return (IonValue.Null, 1)
+    }
+    if type_code == 0x1 {
+        return (IonValue.Bool { val: nibble != 0 }, 1)
+    }
+
+    let len: u64 = 0
+    if nibble == 0x0E || (type_code == 0xD && nibble == 0x01) {
+        let (l, c) = read_var_uint(data, pos)?
+        len = l
+        pos = pos + c
+    } else {
+        len = nibble.to_u64()
+    }
+
+    if pos + len > end {
+        fail KfxError.Truncated { at: pos }
+    }
+    let payload_end = pos + len
+    let total = payload_end - start
+
+    let val = if type_code == 0x0 {
+        IonValue.Null
+    } else if type_code == 0x2 {
+        IonValue.Int { val: read_uint_be(data, pos, len).to_i64() }
+    } else if type_code == 0x3 {
+        IonValue.Int { val: 0 - read_uint_be(data, pos, len).to_i64() }
+    } else if type_code == 0x5 {
+        IonValue.Decimal { raw: copy_slice(data, pos, len) }
+    } else if type_code == 0x7 {
+        IonValue.Symbol { id: read_uint_be(data, pos, len) }
+    } else if type_code == 0x8 {
+        let s = try {
+            std.text.from_utf8_slice(data[pos..payload_end])?
+        } catch {
+            std.Malformed { .. } => std.text.from_utf8_lossy(data[pos..payload_end]),
+        }
+        IonValue.Str { val: move s }
+    } else if type_code == 0xA {
+        IonValue.Blob { raw: copy_slice(data, pos, len) }
+    } else if type_code == 0xB || type_code == 0xC {
+        let items = Vec.new<IonValue>()
+        let sub = pos
+        while sub < payload_end {
+            let (item, c) = decode_value(data, sub, payload_end, depth + 1)?
+            items.push(move item)
+            sub = sub + c
+        }
+        IonValue.List { items: move items }
+    } else if type_code == 0xD {
+        let fields = Vec.new<IonField>()
+        let sub = pos
+        while sub < payload_end {
+            let (k, kc) = read_var_uint(data, sub)?
+            sub = sub + kc
+            let (v, vc) = decode_value(data, sub, payload_end, depth + 1)?
+            sub = sub + vc
+            fields.push(IonField { key: k, value: move v })
+        }
+        IonValue.Struct { fields: move fields }
+    } else if type_code == 0xE {
+        let (annot_len, alc) = read_var_uint(data, pos)?
+        let sub = pos + alc
+        if sub + annot_len > payload_end {
+            fail KfxError.Truncated { at: sub }
+        }
+        let annot_end = sub + annot_len
+        let annots = Vec.new<u64>()
+        while sub < annot_end {
+            let (a, ac) = read_var_uint(data, sub)?
+            annots.push(a)
+            sub = sub + ac
+        }
+        let (inner, _) = decode_value(data, annot_end, payload_end, depth + 1)?
+        let inner_vec = Vec.with_capacity<IonValue>(1)
+        inner_vec.push(move inner)
+        IonValue.Annotated { annots: move annots, inner: move inner_vec }
+    } else {
+        IonValue.Blob { raw: copy_slice(data, pos, len) }
+    }
+
+    (move val, total)
+}
+
+pub fn decode_ion_stream(data: [u8]) -> Vec<IonValue> fails { KfxError } {
+    if !is_ion_bvm(data) {
+        fail KfxError.BadFormat { msg: "missing Ion 1.0 BVM" }
+    }
+    let pos: u64 = 4
+    let end = data.len()
+    let out = Vec.new<IonValue>()
+    while pos < end {
+        let (val, consumed) = decode_value(data, pos, end, 0)?
+        pos = pos + consumed
+        let skip = match val {
+            IonValue.Null => consumed != 1,
+            _ => false,
+        }
+        if !skip {
+            out.push(move val)
+        }
+    }
+    out
+}
+
+// ---------------------------------------------------------------------------
+// KFX CONT container parser
+// ---------------------------------------------------------------------------
+
+pub struct KfxIndexEntry {
+    pub entity_id: u32
+    pub type_id: u32
+    pub offset: u64
+    pub length: u64
+}
+
+pub struct KfxContainer {
+    pub version: u16
+    pub is_ion_container: bool
+    pub doc_symbols: Vec<str>
+    pub index_entries: Vec<KfxIndexEntry>
+    pub payload_start: u64
+    pub payload: Vec<u8>
+}
+
+pub fn is_kfx(bytes: [u8]) -> bool {
+    bytes.len() >= 4 && bytes[0] == 67 && bytes[1] == 79 && bytes[2] == 78 && bytes[3] == 84 // "CONT"
+}
+
+fn contains_drm_marker(bytes: [u8]) -> bool {
+    let n = bytes.len()
+    if std.bytes.find(bytes, 0, n, std.bytes.of_str("$$DRM").view_of()) < n { return true }
+    if std.bytes.find(bytes, 0, n, std.bytes.of_str("DRM_V1").view_of()) < n { return true }
+    if std.bytes.find(bytes, 0, n, std.bytes.of_str("DRM_V2").view_of()) < n { return true }
+    if std.bytes.find(bytes, 0, n, std.bytes.of_str("kfx_drm").view_of()) < n { return true }
+    false
+}
+
+fn parse_doc_symbols(bytes: [u8]) -> Vec<str> {
+    let out = Vec.new<str>()
+    let vals = try { decode_ion_stream(bytes)? } catch { _ => return out }
+    let i = 0
+    while i < vals.len() {
+        if vals[i].field(7) is Option.Some(f) {
+            if f is IonValue.List { items } {
+                let j = 0
+                while j < items.len() {
+                    if items[j].as_str() is Option.Some(s) {
+                        out.push(move s)
+                    }
+                    j = j + 1
+                }
+            }
+        }
+        i = i + 1
+    }
+    out
+}
+
+pub fn parse_container(bytes: [u8]) -> KfxContainer fails { KfxError } {
+    if !is_kfx(bytes) {
+        fail KfxError.BadFormat { msg: "invalid KFX container magic (expected CONT)" }
+    }
+    if bytes.len() < KFX_HEADER_LEN {
+        fail KfxError.Truncated { at: 0 }
+    }
+    if contains_drm_marker(bytes) {
+        fail KfxError.DrmProtected
+    }
+
+    let version = std.bytes.load_u16_le(bytes, 4)
+    let header_len = std.bytes.load_u32_le(bytes, 6).to_u64()
+    let field_a = std.bytes.load_u32_le(bytes, 10).to_u64()
+    let field_b = std.bytes.load_u32_le(bytes, 14).to_u64()
+
+    let is_ion = false
+    let doc_symbols = Vec.new<str>()
+    let curr_offset = if field_a > 0 { field_a } else { KFX_HEADER_LEN }
+    let index_count = field_b
+
+    if field_b >= 4 && field_a + field_b <= bytes.len() && is_ion_bvm(bytes[field_a..(field_a + field_b)]) {
+        let vals = try {
+            decode_ion_stream(bytes[field_a..(field_a + field_b)])?
+        } catch {
+            _ => Vec.new<IonValue>()
+        }
+        if !vals.is_empty() {
+            is_ion = true
+            let info = vals[0]
+            let idx_off_opt: Option<u64> = match info.field(SYM_INDEX_TABLE_OFFSET) { Option.Some(v) => v.as_u64(), Option.None => Option.None }
+            let idx_len_opt: Option<u64> = match info.field(SYM_INDEX_TABLE_LENGTH) { Option.Some(v) => v.as_u64(), Option.None => Option.None }
+            if idx_off_opt is Option.Some(ioff) {
+                if idx_len_opt is Option.Some(ilen) {
+                    curr_offset = ioff
+                    index_count = ilen / 24
+                } else {
+                    index_count = 0
+                }
+            } else {
+                index_count = 0
+            }
+
+            let sym_off_opt: Option<u64> = match info.field(SYM_DOC_SYMBOL_OFFSET) { Option.Some(v) => v.as_u64(), Option.None => Option.None }
+            let sym_len_opt: Option<u64> = match info.field(SYM_DOC_SYMBOL_LENGTH) { Option.Some(v) => v.as_u64(), Option.None => Option.None }
+            if sym_off_opt is Option.Some(soff) {
+                if sym_len_opt is Option.Some(slen) {
+                    if slen >= 4 && soff + slen <= bytes.len() {
+                        doc_symbols = parse_doc_symbols(bytes[soff..(soff + slen)])
+                    }
+                }
+            }
+        }
+    }
+
+    let entries = Vec.new<KfxIndexEntry>()
+    let k: u64 = 0
+    while k < index_count {
+        if curr_offset + 24 > bytes.len() { break }
+        let eid = std.bytes.load_u32_le(bytes, curr_offset)
+        let tid = std.bytes.load_u32_le(bytes, curr_offset + 4)
+        let off = std.bytes.load_u64_le(bytes, curr_offset + 8)
+        let len = std.bytes.load_u64_le(bytes, curr_offset + 16)
+        entries.push(KfxIndexEntry {
+            entity_id: eid,
+            type_id: tid,
+            offset: off,
+            length: len,
+        })
+        curr_offset = curr_offset + 24
+        k = k + 1
+    }
+
+    let payload_start = if is_ion {
+        header_len
+    } else if header_len > curr_offset {
+        header_len
+    } else {
+        curr_offset
+    }
+
+    let payload = if payload_start < bytes.len() {
+        copy_slice(bytes, payload_start, bytes.len() - payload_start)
+    } else {
+        Vec.new<u8>()
+    }
+
+    KfxContainer {
+        version: version,
+        is_ion_container: is_ion,
+        doc_symbols: move doc_symbols,
+        index_entries: move entries,
+        payload_start: payload_start,
+        payload: move payload,
+    }
+}
+
+fn entry_slice_bounds(c: KfxContainer, e: KfxIndexEntry) -> Option<(u64, u64)> {
+    let plen = c.payload.len()
+    if e.offset + e.length <= plen {
+        return Option.Some((e.offset, e.offset + e.length))
+    }
+    if e.offset >= c.payload_start {
+        let rel = e.offset - c.payload_start
+        if rel + e.length <= plen {
+            return Option.Some((rel, rel + e.length))
+        }
+    }
+    Option.None
+}
+
+fn strip_enty_header(data: [u8]) -> Option<(u64, u64)> {
+    if data.len() >= 12 && data[0] == 69 && data[1] == 78 && data[2] == 84 && data[3] == 89 { // "ENTY"
+        let hdr_len = std.bytes.load_u16_le(data, 6).to_u64()
+        if hdr_len <= data.len() {
+            return Option.Some((hdr_len, data.len()))
+        }
+        return Option.None
+    }
+    Option.Some((0, data.len()))
+}
+
+fn decode_enty_ion(data: [u8]) -> Option<IonValue> {
+    let (s, e) = match strip_enty_header(data) {
+        Option.Some(pair) => pair,
+        Option.None => return Option.None,
+    }
+    let vals = try { decode_ion_stream(data[s..e])? } catch { _ => return Option.None }
+    let i = 0
+    while i < vals.len() {
+        let is_sym_table = match vals[i] {
+            IonValue.Annotated { annots, inner: _ } => annots.contains(3),
+            _ => false,
+        }
+        if !is_sym_table {
+            return Option.Some(vals[i].dup())
+        }
+        i = i + 1
+    }
+    Option.None
+}
+
+// ---------------------------------------------------------------------------
+// High-level KFX Book extraction
+// ---------------------------------------------------------------------------
+
+pub struct KfxMedia {
+    pub name: str
+    pub ext: str
+    pub media_type: str
+    pub data: Vec<u8>
+    pub is_cover: bool
+}
+
+pub struct KfxChapter {
+    pub title: str
+    pub paragraphs: Vec<str>
+}
+
+pub struct KfxBook {
+    pub version: u16
+    pub is_ion: bool
+    pub entity_count: u64
+    pub metadata: caliblood.epub.Metadata
+    pub paragraphs: Vec<str>
+    pub chapters: Vec<KfxChapter>
+    pub media: Vec<KfxMedia>
+    pub toc_labels: Vec<str>
+}
+
+fn image_ext_and_mime(data: [u8]) -> (str, str) {
+    if data.len() >= 8 && data[0] == 0x89 && data[1] == 80 && data[2] == 78 && data[3] == 71 {
+        ("png", "image/png")
+    } else if data.len() >= 3 && data[0] == 0xFF && data[1] == 0xD8 && data[2] == 0xFF {
+        ("jpg", "image/jpeg")
+    } else if data.len() >= 4 && data[0] == 71 && data[1] == 73 && data[2] == 70 && data[3] == 56 {
+        ("gif", "image/gif")
+    } else if data.len() >= 12 && data[0] == 82 && data[1] == 73 && data[2] == 70 && data[3] == 70 && data[8] == 87 && data[9] == 69 && data[10] == 66 && data[11] == 80 {
+        ("webp", "image/webp")
+    } else if data.len() >= 2 && data[0] == 66 && data[1] == 77 {
+        ("bmp", "image/bmp")
+    } else {
+        ("bin", "application/octet-stream")
+    }
+}
+
+fn is_chapter_heading(s: str) -> bool {
+    let t = s.trim()
+    if t.len() < 3 || t.len() > 100 { return false }
+    let up = std.text.ascii_upper_str(t)
+    up.starts_with("CHAPTER ") || up.starts_with("BOOK ") || up.starts_with("PART ")
+        || up == "PROLOGUE" || up == "EPILOGUE" || up == "INTRODUCTION"
+        || up == "PREFACE" || up == "AFTERWORD" || up == "CONCLUSION"
+        || up == "CONTENTS" || up == "TABLE OF CONTENTS"
+}
+
+fn group_into_chapters(book_title: str, paragraphs: Vec<str>) -> Vec<KfxChapter> {
+    let chapters = Vec.new<KfxChapter>()
+    let cur_title = if book_title.is_empty() { "Front Matter" } else { book_title.clone() }
+    let cur_paras = Vec.new<str>()
+
+    let i = 0
+    while i < paragraphs.len() {
+        let p = paragraphs[i]
+        if is_chapter_heading(p) && !cur_paras.is_empty() {
+            chapters.push(KfxChapter { title: move cur_title, paragraphs: move cur_paras })
+            cur_title = p.trim()
+            cur_paras = Vec.new<str>()
+        } else {
+            cur_paras.push(p.clone())
+        }
+        i = i + 1
+    }
+    if !cur_paras.is_empty() || chapters.is_empty() {
+        chapters.push(KfxChapter { title: move cur_title, paragraphs: move cur_paras })
+    }
+    chapters
+}
+
+fn extract_book_metadata(val: IonValue, mut meta: caliblood.epub.Metadata) {
+    let cats_opt = val.field(491)
+    let cats_val = match cats_opt { Option.Some(v) => v, Option.None => return () }
+    let cats = match cats_val { IonValue.List { items } => items, _ => return () }
+    let ci = 0
+    while ci < cats.len() {
+        let cat = cats[ci]
+        let (list_opt, key_sym, val_sym) = match cat.field(258) {
+            Option.Some(l) => (Option.Some(l), 492u64, 307u64),
+            Option.None => (cat.field(492), 493u64, 494u64),
+        }
+        if list_opt is Option.Some(lv) {
+            if lv is IonValue.List { items } {
+                let ei = 0
+                while ei < items.len() {
+                    let item = items[ei]
+                    let k_opt: Option<str> = match item.field(key_sym) { Option.Some(kv) => kv.as_str(), Option.None => Option.None }
+                    let v_opt: Option<str> = match item.field(val_sym) { Option.Some(vv) => vv.as_str(), Option.None => Option.None }
+                    if k_opt is Option.Some(k) {
+                        if v_opt is Option.Some(vs) {
+                            let t = vs.trim()
+                            if !t.is_empty() {
+                                if k == "title" && meta.title.is_empty() { meta.title = move t }
+                                else if k == "author" { meta.creators.push(move t) }
+                                else if k == "publisher" && meta.publisher.is_empty() { meta.publisher = move t }
+                                else if k == "language" && meta.language.is_empty() { meta.language = move t }
+                                else if k == "description" && meta.description.is_empty() { meta.description = move t }
+                                else if (k == "ASIN" || k == "book_id" || k == "content_id") && meta.identifier.is_empty() { meta.identifier = move t }
+                            }
+                        }
+                    }
+                    ei = ei + 1
+                }
+            }
+        }
+        ci = ci + 1
+    }
+}
+
+fn extract_legacy_metadata(val: IonValue, mut meta: caliblood.epub.Metadata) {
+    if meta.title.is_empty() {
+        if val.field(153) is Option.Some(v) {
+            if v.as_str() is Option.Some(s) {
+                let t = s.trim()
+                if !t.is_empty() { meta.title = move t }
+            }
+        }
+    }
+    if meta.identifier.is_empty() {
+        if val.field(224) is Option.Some(v) {
+            if v.as_str() is Option.Some(s) {
+                let t = s.trim()
+                if !t.is_empty() { meta.identifier = move t }
+            }
+        }
+    }
+    if val.field(222) is Option.Some(v) {
+        if v.as_str() is Option.Some(s) {
+            let t = s.trim()
+            if !t.is_empty() { meta.creators.push(move t) }
+        }
+    }
+    if meta.publisher.is_empty() {
+        if val.field(232) is Option.Some(v) {
+            if v.as_str() is Option.Some(s) {
+                let t = s.trim()
+                if !t.is_empty() { meta.publisher = move t }
+            }
+        }
+    }
+}
+
+fn extract_content_list(val: IonValue, mut out: Vec<str>) {
+    if val.field(146) is Option.Some(lv) {
+        if lv is IonValue.List { items } {
+            let i = 0
+            while i < items.len() {
+                if items[i].as_str() is Option.Some(s) {
+                    let t = s.trim()
+                    if !t.is_empty() {
+                        out.push(move t)
+                    }
+                }
+                i = i + 1
+            }
+        }
+    }
+}
+
+fn extract_storyline_text(val: IonValue, mut out: Vec<str>) {
+    match val {
+        IonValue.Struct { fields } => {
+            let i = 0
+            while i < fields.len() {
+                let k = fields[i].key
+                let v = fields[i].value
+                if k == 145 || k == 146 || k == 176 {
+                    if v.as_str() is Option.Some(s) {
+                        let t = s.trim()
+                        if !t.is_empty() { out.push(move t) }
+                    } else {
+                        extract_storyline_text(v, mut out)
+                    }
+                } else {
+                    match v {
+                        IonValue.List { .. } => extract_storyline_text(v, mut out),
+                        IonValue.Struct { .. } => extract_storyline_text(v, mut out),
+                        IonValue.Annotated { .. } => extract_storyline_text(v, mut out),
+                        _ => (),
+                    }
+                }
+                i = i + 1
+            }
+        }
+        IonValue.List { items } => {
+            let i = 0
+            while i < items.len() {
+                extract_storyline_text(items[i], mut out)
+                i = i + 1
+            }
+        }
+        IonValue.Annotated { annots: _, inner } => {
+            if !inner.is_empty() {
+                extract_storyline_text(inner[0], mut out)
+            }
+        }
+        _ => (),
+    }
+}
+
+pub fn KfxBook.open(bytes: [u8]) -> KfxBook fails { KfxError } {
+    let container = parse_container(bytes)?
+    let meta = caliblood.epub.Metadata.empty()
+    let content_bodies = Vec.new<str>()
+    let storyline_paras = Vec.new<str>()
+    let toc_labels = Vec.new<str>()
+
+    let media = Vec.new<KfxMedia>()
+    let pbytes = container.payload.view_of()
+    let i = 0
+    while i < container.index_entries.len() {
+        let entry = container.index_entries[i]
+        let bounds = match entry_slice_bounds(container, entry) {
+            Option.Some(b) => b,
+            Option.None => { i = i + 1; continue },
+        }
+        let slice = pbytes[bounds.0..bounds.1]
+        if container.is_ion_container {
+            if entry.type_id == SYM_RAW_MEDIA_ALT || entry.type_id == SYM_RAW_MEDIA_RESOURCE {
+                if strip_enty_header(slice) is Option.Some(pair) {
+                    let raw_img = copy_slice(slice, pair.0, pair.1 - pair.0)
+                    let (ext, mime) = image_ext_and_mime(raw_img.view_of())
+                    if ext != "bin" {
+                        let idx = media.len()
+                        let is_cov = idx == 0
+                        media.push(KfxMedia {
+                            name: "img_$idx.$ext",
+                            ext: ext,
+                            media_type: mime,
+                            data: move raw_img,
+                            is_cover: is_cov,
+                        })
+                    }
+                }
+                i = i + 1
+                continue
+            }
+            if entry.type_id == 418 {
+                i = i + 1
+                continue
+            }
+            if decode_enty_ion(slice) is Option.Some(val) {
+                if entry.type_id == SYM_BOOK_METADATA {
+                    extract_book_metadata(val, mut meta)
+                } else if entry.type_id == SYM_METADATA_RECORD {
+                    extract_legacy_metadata(val, mut meta)
+                } else if entry.type_id == SYM_CONTENT_BODY {
+                    extract_content_list(val, mut content_bodies)
+                } else if entry.type_id == SYM_STORYLINE_FRAGMENT || entry.type_id == SYM_SECTION_BLOCK {
+                    extract_storyline_text(val, mut storyline_paras)
+                }
+            }
+        } else if entry.type_id == SYM_STORYLINE_FRAGMENT || entry.type_id == SYM_SECTION_BLOCK || entry.type_id == SYM_CONTENT_BODY {
+            let s = std.text.from_utf8_lossy(slice)
+            let t = s.trim()
+            if !t.is_empty() { storyline_paras.push(move t) }
+        }
+        i = i + 1
+    }
+
+    let paragraphs = if !content_bodies.is_empty() { move content_bodies } else { move storyline_paras }
+
+    if meta.title.is_empty() {
+        meta.title = "Amazon KFX Publication"
+    }
+    if meta.creators.is_empty() {
+        meta.creators.push("Unknown Author")
+    }
+    if meta.language.is_empty() {
+        meta.language = "en"
+    }
+
+    let chapters = group_into_chapters(meta.title, paragraphs)
+    let toc_i = 0
+    while toc_i < chapters.len() {
+        toc_labels.push(chapters[toc_i].title.clone())
+        toc_i = toc_i + 1
+    }
+
+    KfxBook {
+        version: container.version,
+        is_ion: container.is_ion_container,
+        entity_count: container.index_entries.len(),
+        metadata: move meta,
+        paragraphs: move paragraphs,
+        chapters: move chapters,
+        media: move media,
+        toc_labels: move toc_labels,
+    }
+}
+
+pub fn kfx_to_txt(book: KfxBook) -> str {
+    let out = std.bytes.Bytes.new()
+    if !book.metadata.title.is_empty() {
+        out.push_str("${book.metadata.title}\n")
+        if !book.metadata.creators.is_empty() {
+            out.push_str("by ${std.text.join(book.metadata.creators, ", ")}\n")
+        }
+        out.push_str("\n")
+    }
+    let i = 0
+    while i < book.paragraphs.len() {
+        out.push_str("${book.paragraphs[i]}\n\n")
+        i = i + 1
+    }
+    try { out.to_str()? } catch { std.Malformed { .. } => "" }
+}
+
+pub fn kfx_to_markdown(book: KfxBook) -> str {
+    let out = std.bytes.Bytes.new()
+    if !book.metadata.title.is_empty() {
+        out.push_str("# ${book.metadata.title}\n\n")
+        if !book.metadata.creators.is_empty() {
+            out.push_str("*by ${std.text.join(book.metadata.creators, ", ")}*\n\n")
+        }
+    }
+    let i = 0
+    while i < book.paragraphs.len() {
+        out.push_str("${book.paragraphs[i]}\n\n")
+        i = i + 1
+    }
+    try { out.to_str()? } catch { std.Malformed { .. } => "" }
+}
+
+pub fn kfx_to_html(book: KfxBook) -> str {
+    let out = std.bytes.Bytes.new()
+    let title = caliblood.xml.escape_xml(book.metadata.title)
+    out.push_str("<!DOCTYPE html>\n<html lang=\"${caliblood.xml.escape_xml(book.metadata.language)}\">\n<head><meta charset=\"utf-8\"/><title>$title</title></head>\n<body>\n")
+    out.push_str("<h1>$title</h1>\n")
+    if !book.metadata.creators.is_empty() {
+        out.push_str("<p><em>${caliblood.xml.escape_xml(std.text.join(book.metadata.creators, ", "))}</em></p>\n")
+    }
+    let i = 0
+    while i < book.paragraphs.len() {
+        out.push_str("<p>${caliblood.xml.escape_xml(book.paragraphs[i])}</p>\n")
+        i = i + 1
+    }
+    out.push_str("</body>\n</html>\n")
+    try { out.to_str()? } catch { std.Malformed { .. } => "" }
+}
+
+test "ion decodes sorted struct 0xD1" {
+    // BVM + 0xD1 (sorted struct) + VarUInt len(3 = 0x83) + field 4 (0x84) + Int(1) (0x21 0x01)
+    let raw = std.bytes.Bytes.new()
+    raw.push_byte(0xE0); raw.push_byte(0x01); raw.push_byte(0x00); raw.push_byte(0xEA)
+    raw.push_byte(0xD1); raw.push_byte(0x83); raw.push_byte(0x84); raw.push_byte(0x21); raw.push_byte(0x01)
+    let vals = decode_ion_stream(raw.view_of())?
+    assert vals.len() == 1
+    let f = vals[0].field(4)
+    assert f.is_some()
+    if f is Option.Some(fv) {
+        assert fv.as_u64() == Option.Some(1u64)
+    }
+}

@@ -131,6 +131,13 @@ caliblood convert book.epub book.txt
 caliblood convert book.epub book.md
 caliblood convert book.epub book.html
 
+# KFX -> EPUB 3 / TXT / Markdown / HTML
+caliblood meta book.kfx
+caliblood convert book.kfx book.epub
+caliblood convert book.kfx book.txt
+caliblood convert book.kfx book.md
+caliblood convert book.kfx book.html
+
 # TXT / Markdown / CBZ -> EPUB 3
 caliblood convert notes.txt notes.epub --title "Notes" --authors "You"
 caliblood convert draft.md draft.epub --title "Draft" --authors "You"
