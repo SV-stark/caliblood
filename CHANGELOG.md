@@ -2,6 +2,14 @@
 
 All notable changes to **`caliblood`** will be documented in this file.
 
+## [0.3.0] - 2026-12-24
+
+### Added
+- **Pure-Blood `AZW3`/`MOBI` parser** (`mobi.blood`) — PDB header & record table, PalmDOC LZ77 decompressor, DRM detection, MOBI header + Windows-1252/UTF-8 decoding, EXTH metadata (`100` author, `101` publisher, `103` description, `104` ISBN, `105` tags, `106` pubdate, `201` cover offset, `503` title, `524` language), embedded image extraction, and `mobi_to_epub` conversion.
+- **KFX real TOC parity** (`kfx.blood`) — parses Amazon KFX `SYM_NAVIGATION_TOC (389)` directly (exact 13/13 TOC match against `ebook-rs` on *Alice in Wonderland* KFX) and skips consecutive printed TOC headings during chapter splitting.
+- **`calibredb` write commands** (`calibredb.blood`) — `add`, `remove`, `add_format`, `remove_format`, and `backup_metadata` (`--all`), safely handling Calibre's custom SQLite `title_sort`/`uuid4` triggers inside transactions.
+- **Unit test** — added `decompress_palmdoc literal and backreference` (11/11 passing).
+
 ## [0.2.0] - 2026-12-24
 
 ### Added

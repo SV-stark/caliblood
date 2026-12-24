@@ -162,6 +162,7 @@ pub fn cmd_set_metadata(
 ) needs { std.sys.Process, std.sys.Stdio } fails { DbError, std.sys.IoError } {
     let stmts = std.bytes.Bytes.new()
     stmts.push_str("BEGIN;\n")
+    stmts.push_str("DROP TRIGGER IF EXISTS books_update_trg;\n")
     if title is Option.Some(t) {
         let et = sql_escape(t)
         stmts.push_str("UPDATE books SET title = '$et', last_modified = CURRENT_TIMESTAMP WHERE id = $book_id;\n")
@@ -181,6 +182,7 @@ pub fn cmd_set_metadata(
         stmts.push_str("INSERT INTO comments(book, text) VALUES ($book_id, '$ec') ON CONFLICT(book) DO UPDATE SET text = excluded.text;\n")
     }
     stmts.push_str("INSERT OR IGNORE INTO metadata_dirtied(book) VALUES ($book_id);\n")
+    stmts.push_str("CREATE TRIGGER books_update_trg AFTER UPDATE ON books BEGIN UPDATE books SET sort=title_sort(NEW.title) WHERE id=NEW.id AND OLD.title <> NEW.title; END;\n")
     stmts.push_str("COMMIT;\n")
     let sql = try { stmts.to_str()? } catch { std.Malformed { .. } => "" }
     let _ = run_sql(lib_path, sql, false, false)?
@@ -319,6 +321,168 @@ pub fn cmd_embed_metadata(lib_path: str, book_id: u64) needs { std.sys.Fs, std.s
     }
     std.sys.Fs.write(epub_path, updated)?
     std.sys.Stdio.write_out("Embedded metadata into: $epub_path\n")?
+}
+
+fn sanitize_path_part(s: str) -> str {
+    let out = s.replace("\\", "_").replace("/", "_").replace(":", "_").replace("*", "_").replace("?", "_").replace("\"", "_").replace("<", "_").replace(">", "_").replace("|", "_").trim()
+    if out.is_empty() { "Unknown" } else { out }
+}
+
+fn ext_upper(path: str) -> str {
+    let last = -1
+    let i = 0
+    while i < path.len() {
+        if path.byte(i) == 46 { last = i.to_i64() } // '.'
+        i = i + 1
+    }
+    if last < 0 { "BIN" } else { std.text.ascii_upper_str(path[(last.to_u64() + 1)..path.len()].clone()) }
+}
+
+fn file_stem(path: str) -> str {
+    let slash: i64 = -1
+    let dot: i64 = -1
+    let i = 0
+    while i < path.len() {
+        let b = path.byte(i)
+        if b == 47 || b == 92 { slash = i.to_i64(); dot = -1 }
+        else if b == 46 { dot = i.to_i64() }
+        i = i + 1
+    }
+    let start = if slash < 0 { 0u64 } else { slash.to_u64() + 1 }
+    let end = if dot < 0 { path.len() } else { dot.to_u64() }
+    if end <= start { "book" } else { path[start..end].clone() }
+}
+
+pub fn cmd_add(
+    lib_path: str,
+    file_path: str,
+    title_opt: Option<str>,
+    authors_opt: Option<str>,
+) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { DbError, std.sys.IoError } {
+    if !std.sys.Fs.exists(file_path)? {
+        fail DbError.NotFound { msg: "file not found: $file_path" }
+    }
+    let raw_bytes = std.sys.Fs.read(file_path)?
+    let fsize = raw_bytes.len()
+    let fmt_up = ext_upper(file_path)
+    let fmt_low = std.text.ascii_lower_str(fmt_up)
+
+    let title = match title_opt { Option.Some(t) => t.clone(), Option.None => "" }
+    let author = match authors_opt { Option.Some(a) => a.clone(), Option.None => "" }
+
+    if fmt_low == "epub" && (title.is_empty() || author.is_empty()) {
+        let epub_copy = Vec.with_capacity<u8>(raw_bytes.len())
+        let ci: u64 = 0
+        while ci < raw_bytes.len() { epub_copy.push(raw_bytes[ci]); ci = ci + 1 }
+        let bk_opt: Option<caliblood.epub.Epub> = try { Option.Some(caliblood.epub.Epub.open(move epub_copy)?) } catch { _ => Option.None }
+        if bk_opt is Option.Some(bk) {
+            if title.is_empty() && !bk.metadata.title.is_empty() { title = bk.metadata.title.clone() }
+            if author.is_empty() && !bk.metadata.creators.is_empty() { author = bk.metadata.creators[0].clone() }
+        }
+    }
+    if title.is_empty() { title = file_stem(file_path) }
+    if author.is_empty() { author = "Unknown" }
+
+    let etitle = sql_escape(title)
+    let eauthor = sql_escape(author)
+    let sql_ins = "BEGIN;\nDROP TRIGGER IF EXISTS books_insert_trg;\nDROP TRIGGER IF EXISTS books_update_trg;\nINSERT INTO books(title, sort, author_sort, path, timestamp, pubdate, series_index, uuid, has_cover) VALUES ('$etitle', '$etitle', '$eauthor', '', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, 1.0, lower(hex(randomblob(16))), 0);\nCREATE TRIGGER books_insert_trg AFTER INSERT ON books BEGIN UPDATE books SET sort=title_sort(NEW.title),uuid=uuid4() WHERE id=NEW.id; END;\nCREATE TRIGGER books_update_trg AFTER UPDATE ON books BEGIN UPDATE books SET sort=title_sort(NEW.title) WHERE id=NEW.id AND OLD.title <> NEW.title; END;\nCOMMIT;\nSELECT max(id) FROM books;"
+    let id_str = run_sql(lib_path, sql_ins, false, false)?.trim()
+    let book_id = try { std.num.parse_u64(id_str)? } catch { _ => fail DbError.SqlFailed { msg: "failed to read new book id: $id_str" } }
+
+    let safe_auth = sanitize_path_part(author)
+    let safe_title = sanitize_path_part(title)
+    let rel_dir = "$safe_auth/$safe_title ($book_id)"
+    let base_name = "$safe_title - $safe_auth"
+    let full_dir = join_lib_path(lib_path, rel_dir)
+    std.sys.Fs.make_dir_all(full_dir)?
+    let dst_file = join_lib_path(full_dir, "$base_name.$fmt_low")
+    std.sys.Fs.write(dst_file, raw_bytes)?
+
+    let erel = sql_escape(rel_dir)
+    let ebase = sql_escape(base_name)
+    let efmt = sql_escape(fmt_up)
+    let sql_upd = "BEGIN;\nDROP TRIGGER IF EXISTS books_update_trg;\nUPDATE books SET path = '$erel' WHERE id = $book_id;\nINSERT OR IGNORE INTO authors(name, sort) VALUES ('$eauthor', '$eauthor');\nINSERT INTO books_authors_link(book, author) SELECT $book_id, id FROM authors WHERE name = '$eauthor';\nINSERT INTO data(book, format, uncompressed_size, name) VALUES ($book_id, '$efmt', $fsize, '$ebase');\nINSERT OR IGNORE INTO metadata_dirtied(book) VALUES ($book_id);\nCREATE TRIGGER books_update_trg AFTER UPDATE ON books BEGIN UPDATE books SET sort=title_sort(NEW.title) WHERE id=NEW.id AND OLD.title <> NEW.title; END;\nCOMMIT;"
+    let _ = run_sql(lib_path, sql_upd, false, false)?
+    std.sys.Stdio.write_out("Added book ids: $book_id\n")?
+}
+
+pub fn cmd_remove(lib_path: str, book_id: u64) needs { std.sys.Process, std.sys.Stdio } fails { DbError, std.sys.IoError } {
+    let sql = "BEGIN;\nDROP TRIGGER IF EXISTS books_delete_trg;\nDELETE FROM books_authors_link WHERE book = $book_id;\nDELETE FROM books_tags_link WHERE book = $book_id;\nDELETE FROM books_series_link WHERE book = $book_id;\nDELETE FROM books_publishers_link WHERE book = $book_id;\nDELETE FROM books_languages_link WHERE book = $book_id;\nDELETE FROM books_ratings_link WHERE book = $book_id;\nDELETE FROM comments WHERE book = $book_id;\nDELETE FROM identifiers WHERE book = $book_id;\nDELETE FROM data WHERE book = $book_id;\nDELETE FROM metadata_dirtied WHERE book = $book_id;\nDELETE FROM books WHERE id = $book_id;\nCREATE TRIGGER books_delete_trg AFTER DELETE ON books BEGIN DELETE FROM books_authors_link WHERE book=OLD.id; DELETE FROM books_publishers_link WHERE book=OLD.id; DELETE FROM books_ratings_link WHERE book=OLD.id; DELETE FROM books_series_link WHERE book=OLD.id; DELETE FROM books_tags_link WHERE book=OLD.id; DELETE FROM books_languages_link WHERE book=OLD.id; DELETE FROM data WHERE book=OLD.id; DELETE FROM last_read_positions WHERE book=OLD.id; DELETE FROM annotations WHERE book=OLD.id; DELETE FROM comments WHERE book=OLD.id; DELETE FROM conversion_options WHERE book=OLD.id; DELETE FROM books_plugin_data WHERE book=OLD.id; DELETE FROM identifiers WHERE book=OLD.id; END;\nCOMMIT;"
+    let _ = run_sql(lib_path, sql, false, false)?
+    std.sys.Stdio.write_out("Removed book id: $book_id\n")?
+}
+
+pub fn cmd_add_format(lib_path: str, book_id: u64, file_path: str) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { DbError, std.sys.IoError } {
+    if !std.sys.Fs.exists(file_path)? {
+        fail DbError.NotFound { msg: "file not found: $file_path" }
+    }
+    let q = "SELECT b.path, b.title, COALESCE(b.author_sort, 'Unknown') FROM books b WHERE b.id = $book_id;"
+    let row = run_sql(lib_path, q, true, false)?.trim()
+    if row.is_empty() {
+        fail DbError.NotFound { msg: "book id $book_id not found" }
+    }
+    let cols = row.split("\t")
+    let rel_dir = cols[0]
+    let safe_title = sanitize_path_part(if cols.len() > 1 { cols[1] } else { "book" })
+    let safe_auth = sanitize_path_part(if cols.len() > 2 { cols[2] } else { "Unknown" })
+    let fmt_up = ext_upper(file_path)
+    let fmt_low = std.text.ascii_lower_str(fmt_up)
+    let base_name = "$safe_title - $safe_auth"
+
+    let full_dir = join_lib_path(lib_path, rel_dir)
+    std.sys.Fs.make_dir_all(full_dir)?
+    let bytes = std.sys.Fs.read(file_path)?
+    let fsize = bytes.len()
+    let dst = join_lib_path(full_dir, "$base_name.$fmt_low")
+    std.sys.Fs.write(dst, bytes)?
+
+    let ebase = sql_escape(base_name)
+    let efmt = sql_escape(fmt_up)
+    let sql = "BEGIN;\nDROP TRIGGER IF EXISTS books_update_trg;\nDELETE FROM data WHERE book = $book_id AND upper(format) = '$efmt';\nINSERT INTO data(book, format, uncompressed_size, name) VALUES ($book_id, '$efmt', $fsize, '$ebase');\nUPDATE books SET last_modified = CURRENT_TIMESTAMP WHERE id = $book_id;\nCREATE TRIGGER books_update_trg AFTER UPDATE ON books BEGIN UPDATE books SET sort=title_sort(NEW.title) WHERE id=NEW.id AND OLD.title <> NEW.title; END;\nCOMMIT;"
+    let _ = run_sql(lib_path, sql, false, false)?
+    std.sys.Stdio.write_out("Added $fmt_up format to book $book_id: $dst\n")?
+}
+
+pub fn cmd_remove_format(lib_path: str, book_id: u64, fmt: str) needs { std.sys.Process, std.sys.Stdio } fails { DbError, std.sys.IoError } {
+    let efmt = sql_escape(std.text.ascii_upper_str(fmt))
+    let sql = "DELETE FROM data WHERE book = $book_id AND upper(format) = '$efmt';"
+    let _ = run_sql(lib_path, sql, false, false)?
+    std.sys.Stdio.write_out("Removed $efmt format from book $book_id\n")?
+}
+
+pub fn cmd_backup_metadata(lib_path: str, backup_all: bool) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { DbError, std.sys.IoError } {
+    let sql = if backup_all {
+        "SELECT b.id, b.title, COALESCE(b.author_sort, ''), b.path FROM books b ORDER BY b.id;"
+    } else {
+        "SELECT b.id, b.title, COALESCE(b.author_sort, ''), b.path FROM books b JOIN metadata_dirtied md ON md.book = b.id ORDER BY b.id;"
+    }
+    let raw = run_sql(lib_path, sql, true, false)?
+    let lines = raw.lines()
+    let count: u64 = 0
+    let i = 0
+    while i < lines.len() {
+        let line = lines[i].trim()
+        if line.is_empty() { i = i + 1; continue }
+        let cols = line.split("\t")
+        if cols.len() >= 4 {
+            let id = cols[0]
+            let title = caliblood.xml.escape_xml(cols[1])
+            let author = caliblood.xml.escape_xml(cols[2])
+            let rel = cols[3]
+            let opf_dir = join_lib_path(lib_path, rel)
+            if std.sys.Fs.exists(opf_dir)? {
+                let opf_path = join_lib_path(opf_dir, "metadata.opf")
+                let opf = "<?xml version='1.0' encoding='utf-8'?>\n<package xmlns=\"http://www.idpf.org/2007/opf\" version=\"2.0\" unique-identifier=\"uuid_id\">\n  <metadata xmlns:dc=\"http://purl.org/dc/elements/1.1/\">\n    <dc:identifier id=\"calibre_id\">$id</dc:identifier>\n    <dc:title>$title</dc:title>\n    <dc:creator>$author</dc:creator>\n  </metadata>\n</package>\n"
+                std.sys.write_text(opf_path, opf)?
+                count = count + 1
+            }
+        }
+        i = i + 1
+    }
+    if !backup_all && count > 0 {
+        let _ = run_sql(lib_path, "DELETE FROM metadata_dirtied;", false, false)?
+    }
+    std.sys.Stdio.write_out("Backed up metadata.opf for $count book(s).\n")?
 }
 
 test "sql_escape doubles single quotes" {

@@ -7,11 +7,12 @@ Zero external C libraries required for EPUB/ZIP/XML processing — compiles to a
 ## Features
 
 - **`calibredb`** — Manage Calibre libraries (`metadata.db` via `sqlite3` CLI):
-  - `list`, `search`, `show_metadata`, `set_metadata`, `list_categories`, `custom_columns`, `saved_searches`, `check_library`, `export`, `embed_metadata`
+  - `list`, `search`, `show_metadata`, `set_metadata`, `add`, `remove`, `add_format`, `remove_format`, `backup_metadata`, `list_categories`, `custom_columns`, `saved_searches`, `check_library`, `export`, `embed_metadata`
   - Machine-readable JSON output via `--for-machine`
 - **`meta` (`ebook-meta` parity)** — Read and write full OPF 2/3 metadata (`title`, `title-sort`, `authors`, `author-sort`, `series`, `index`, `tags`, `isbn`, `publisher`, `pubdate`, `language`, `comments`, `rating`), plus cover extraction (`--get-cover`) and replacement (`--cover`)
 - **`polish` (`ebook-polish` parity)** — Upgrade EPUB 2 → 3 (`--upgrade-epub3`), smarten punctuation (`--smarten`), and strip unused archive files (`--remove-unused`)
-- **`convert` (`ebook-convert` core)** — Convert `EPUB ↔ TXT / MD / HTML`, `KFX → EPUB / TXT / MD / HTML`, and `CBZ → EPUB`
+- **`convert` (`ebook-convert` core)** — Convert `EPUB ↔ TXT / MD / HTML`, `KFX / AZW3 / MOBI → EPUB / TXT / MD / HTML`, and `CBZ → EPUB`
+- **`mobi` (`AZW3/KF8` & `MOBI`)** — Pure-Blood PalmDOC LZ77 decompressor, PDB/MOBI/EXTH metadata & image extractor
 - **`kfx`** — Pure-Blood Amazon Ion 1.0 binary decoder & KFX (`CONT`/`ENTY`) container reader with metadata, chapter splitting, TOC, and image/cover extraction
 - **`chapter`** — Extract any chapter by spine index as plain text
 
@@ -61,6 +62,7 @@ See [USAGE.md](USAGE.md) for the full command reference and [CHANGELOG.md](CHANG
 - `xml.blood` — XML/XHTML parser, entity decoder, XML escaper, smart punctuation, HTML → text/Markdown
 - `epub.blood` — EPUB 2/3 OPF metadata reader/writer, TOC (`nav.xhtml` & `toc.ncx`), cover handling, polish repackager
 - `convert.blood` — `EPUB ↔ TXT / MD / HTML`, `KFX → EPUB / TXT / MD / HTML`, and `CBZ → EPUB`
-- `kfx.blood` — Clean-room Amazon Ion 1.0 decoder, KFX `CONT`/`ENTY` parser, chapter/TOC grouping, and media/cover extraction
+- `kfx.blood` — Clean-room Amazon Ion 1.0 decoder, KFX `CONT`/`ENTY` parser, real `SYM_NAVIGATION_TOC` extraction, chapter grouping, and media/cover extraction
+- `mobi.blood` — Pure-Blood PDB/PalmDOC LZ77/MOBI/EXTH parser for `.azw3` and `.mobi` with image extraction
 - `calibredb.blood` — Calibre `metadata.db` CLI operations
 - `main.blood` — Unified CLI entrypoint

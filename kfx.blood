@@ -542,6 +542,52 @@ fn is_chapter_heading(s: str) -> bool {
         || up == "CONTENTS" || up == "TABLE OF CONTENTS"
 }
 
+fn extract_toc_labels_from_nav(nav_val: IonValue) -> Vec<str> {
+    let out = Vec.new<str>()
+    let orders = match nav_val {
+        IonValue.List { items } => items,
+        _ => return out,
+    }
+    let oi = 0
+    while oi < orders.len() {
+        if orders[oi].field(392) is Option.Some(cv) {
+            if cv is IonValue.List { items } {
+                let ci = 0
+                while ci < items.len() {
+                    let cont = items[ci]
+                    let is_toc = match cont.field(235) {
+                        Option.Some(fv) => fv.as_symbol() == Option.Some(212u64),
+                        Option.None => false,
+                    }
+                    if is_toc {
+                        if cont.field(247) is Option.Some(ev) {
+                            if ev is IonValue.List { items: entries } {
+                                let ei = 0
+                                while ei < entries.len() {
+                                    let unit = entries[ei]
+                                    if unit.field(241) is Option.Some(rv) {
+                                        if rv.field(244) is Option.Some(lv) {
+                                            if lv.as_str() is Option.Some(s) {
+                                                let t = s.trim()
+                                                if !t.is_empty() { out.push(move t) }
+                                            }
+                                        }
+                                    }
+                                    ei = ei + 1
+                                }
+                                if !out.is_empty() { return out }
+                            }
+                        }
+                    }
+                    ci = ci + 1
+                }
+            }
+        }
+        oi = oi + 1
+    }
+    out
+}
+
 fn group_into_chapters(book_title: str, paragraphs: Vec<str>) -> Vec<KfxChapter> {
     let chapters = Vec.new<KfxChapter>()
     let cur_title = if book_title.is_empty() { "Front Matter" } else { book_title.clone() }
@@ -550,7 +596,11 @@ fn group_into_chapters(book_title: str, paragraphs: Vec<str>) -> Vec<KfxChapter>
     let i = 0
     while i < paragraphs.len() {
         let p = paragraphs[i]
-        if is_chapter_heading(p) && !cur_paras.is_empty() {
+        // Avoid splitting on consecutive printed TOC lines (where the next paragraph is also a heading)
+        let next_is_heading = if i + 1 < paragraphs.len() { is_chapter_heading(paragraphs[i + 1]) } else { false }
+        let prev_is_heading = if i > 0 { is_chapter_heading(paragraphs[i - 1]) } else { false }
+        let real_heading = is_chapter_heading(p) && !next_is_heading && !prev_is_heading
+        if real_heading && !cur_paras.is_empty() {
             chapters.push(KfxChapter { title: move cur_title, paragraphs: move cur_paras })
             cur_title = p.trim()
             cur_paras = Vec.new<str>()
@@ -745,6 +795,11 @@ pub fn KfxBook.open(bytes: [u8]) -> KfxBook fails { KfxError } {
                     extract_content_list(val, mut content_bodies)
                 } else if entry.type_id == SYM_STORYLINE_FRAGMENT || entry.type_id == SYM_SECTION_BLOCK {
                     extract_storyline_text(val, mut storyline_paras)
+                } else if entry.type_id == SYM_NAVIGATION_TOC {
+                    let labels = extract_toc_labels_from_nav(val)
+                    if !labels.is_empty() {
+                        toc_labels = move labels
+                    }
                 }
             }
         } else if entry.type_id == SYM_STORYLINE_FRAGMENT || entry.type_id == SYM_SECTION_BLOCK || entry.type_id == SYM_CONTENT_BODY {
@@ -768,10 +823,12 @@ pub fn KfxBook.open(bytes: [u8]) -> KfxBook fails { KfxError } {
     }
 
     let chapters = group_into_chapters(meta.title, paragraphs)
-    let toc_i = 0
-    while toc_i < chapters.len() {
-        toc_labels.push(chapters[toc_i].title.clone())
-        toc_i = toc_i + 1
+    if toc_labels.is_empty() {
+        let toc_i = 0
+        while toc_i < chapters.len() {
+            toc_labels.push(chapters[toc_i].title.clone())
+            toc_i = toc_i + 1
+        }
     }
 
     KfxBook {

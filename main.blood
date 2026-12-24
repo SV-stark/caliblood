@@ -22,7 +22,7 @@ fn print_usage() needs { std.sys.Stdio } fails { std.sys.IoError } {
     writeln("  caliblood calibredb <cmd> [options]         Calibre library CLI (list/search/show_metadata/...)")?
     writeln("  caliblood meta <file.epub> [options]        Read or update metadata (ebook-meta parity)")?
     writeln("  caliblood polish <in.epub> [out.epub] [...] Polish EPUB (--upgrade-epub3, --smarten, --remove-unused)")?
-    writeln("  caliblood convert <in> <out> [options]      Convert EPUB/KFX <-> TXT/HTML/MD, CBZ -> EPUB")?
+    writeln("  caliblood convert <in> <out> [options]      Convert EPUB/KFX/AZW3/MOBI <-> TXT/HTML/MD, CBZ -> EPUB")?
     writeln("  caliblood chapter <file.epub> <index>       Print chapter plain text")?
     writeln("  caliblood <file.epub>                       Shortcut for 'meta <file.epub>'")?
     writeln("")?
@@ -133,6 +133,37 @@ fn cmd_meta(args: Vec<str>, start_idx: u64) needs { std.sys.Fs, std.sys.Stdio } 
             std.sys.Stdio.eprintln("Failed to read file: $path")
             return ()
         }
+    }
+    if caliblood.mobi.is_mobi_or_azw3(data.view_of()) || std.text.ascii_lower_str(path).ends_with(".azw3") || std.text.ascii_lower_str(path).ends_with(".mobi") {
+        let mbook = try {
+            caliblood.mobi.MobiBook.open(data.view_of())?
+        } catch {
+            caliblood.mobi.MobiError.DrmProtected => {
+                std.sys.Stdio.eprintln("MOBI/AZW3 error: book is DRM-protected")
+                return ()
+            }
+            caliblood.mobi.MobiError.BadFormat { msg } => {
+                std.sys.Stdio.eprintln("MOBI/AZW3 error: $msg")
+                return ()
+            }
+            caliblood.mobi.MobiError.UnsupportedCompression { code } => {
+                std.sys.Stdio.eprintln("MOBI/AZW3 error: unsupported compression ($code)")
+                return ()
+            }
+        }
+        let m = mbook.metadata
+        writeln("Title               : ${m.title}")?
+        if !m.creators.is_empty() { writeln("Author(s)           : ${std.text.join(m.creators, " & ")}")? }
+        if !m.publisher.is_empty() { writeln("Publisher           : ${m.publisher}")? }
+        if !m.pubdate.is_empty() { writeln("Published           : ${m.pubdate}")? }
+        if !m.language.is_empty() { writeln("Languages           : ${m.language}")? }
+        if !m.isbn.is_empty() { writeln("ISBN                : ${m.isbn}")? }
+        if !m.subjects.is_empty() { writeln("Tags                : ${std.text.join(m.subjects, ", ")}")? }
+        if !m.description.is_empty() { writeln("Comments            : ${m.description}")? }
+        let kind = if mbook.is_azw3 { "AZW3/KF8" } else { "MOBI" }
+        writeln("Format              : $kind (compression=${mbook.compression}, records=${mbook.record_count})")?
+        writeln("Images              : ${mbook.images.len()}")?
+        return ()
     }
     if caliblood.kfx.is_kfx(data.view_of()) || std.text.ascii_lower_str(path).ends_with(".kfx") {
         let kbook = try {
@@ -310,6 +341,54 @@ fn cmd_convert(args: Vec<str>) needs { std.sys.Fs, std.sys.Stdio } fails { std.s
     let in_low = std.text.ascii_lower_str(in_path)
     let out_low = std.text.ascii_lower_str(out_path)
 
+    if in_low.ends_with(".azw3") || in_low.ends_with(".mobi") || in_low.ends_with(".prc") {
+        let data = try {
+            std.sys.Fs.read(in_path)?
+        } catch {
+            std.sys.IoError { .. } => {
+                std.sys.Stdio.eprintln("Failed to read MOBI/AZW3 file: $in_path")
+                return ()
+            }
+        }
+        let mbook = try {
+            caliblood.mobi.MobiBook.open(data.view_of())?
+        } catch {
+            caliblood.mobi.MobiError.DrmProtected => {
+                std.sys.Stdio.eprintln("MOBI/AZW3 error: book is DRM-protected")
+                return ()
+            }
+            caliblood.mobi.MobiError.BadFormat { msg } => {
+                std.sys.Stdio.eprintln("MOBI/AZW3 error: $msg")
+                return ()
+            }
+            caliblood.mobi.MobiError.UnsupportedCompression { code } => {
+                std.sys.Stdio.eprintln("MOBI/AZW3 error: unsupported compression ($code)")
+                return ()
+            }
+        }
+        if out_low.ends_with(".epub") {
+            let epub_bytes = caliblood.convert.mobi_to_epub(mbook, title, authors)
+            std.sys.Fs.write(out_path, epub_bytes)?
+            writeln("Converted $in_path -> $out_path")?
+            return ()
+        } else if out_low.ends_with(".txt") {
+            std.sys.write_text(out_path, "${caliblood.xml.xhtml_to_text(mbook.html)}\n")?
+            writeln("Converted $in_path -> $out_path")?
+            return ()
+        } else if out_low.ends_with(".md") || out_low.ends_with(".markdown") {
+            std.sys.write_text(out_path, "${caliblood.xml.xhtml_to_markdown(mbook.html)}\n")?
+            writeln("Converted $in_path -> $out_path")?
+            return ()
+        } else if out_low.ends_with(".html") || out_low.ends_with(".htm") {
+            std.sys.write_text(out_path, mbook.html)?
+            writeln("Converted $in_path -> $out_path")?
+            return ()
+        } else {
+            std.sys.Stdio.eprintln("convert: unsupported target format for $out_path (use .epub, .txt, .html, or .md)")
+            return ()
+        }
+    }
+
     if in_low.ends_with(".kfx") || in_low.ends_with(".azw8") {
         let data = try {
             std.sys.Fs.read(in_path)?
@@ -463,6 +542,37 @@ fn cmd_chapter(args: Vec<str>) needs { std.sys.Fs, std.sys.Stdio } fails { std.s
             return ()
         }
     }
+    if caliblood.mobi.is_mobi_or_azw3(data.view_of()) || std.text.ascii_lower_str(path).ends_with(".azw3") || std.text.ascii_lower_str(path).ends_with(".mobi") {
+        let mbook = try {
+            caliblood.mobi.MobiBook.open(data.view_of())?
+        } catch {
+            caliblood.mobi.MobiError.DrmProtected => {
+                std.sys.Stdio.eprintln("MOBI/AZW3 error: book is DRM-protected")
+                return ()
+            }
+            caliblood.mobi.MobiError.BadFormat { msg } => {
+                std.sys.Stdio.eprintln("MOBI/AZW3 error: $msg")
+                return ()
+            }
+            caliblood.mobi.MobiError.UnsupportedCompression { code } => {
+                std.sys.Stdio.eprintln("MOBI/AZW3 error: unsupported compression ($code)")
+                return ()
+            }
+        }
+        let m = mbook.metadata
+        writeln("Title               : ${m.title}")?
+        if !m.creators.is_empty() { writeln("Author(s)           : ${std.text.join(m.creators, " & ")}")? }
+        if !m.publisher.is_empty() { writeln("Publisher           : ${m.publisher}")? }
+        if !m.pubdate.is_empty() { writeln("Published           : ${m.pubdate}")? }
+        if !m.language.is_empty() { writeln("Languages           : ${m.language}")? }
+        if !m.isbn.is_empty() { writeln("ISBN                : ${m.isbn}")? }
+        if !m.subjects.is_empty() { writeln("Tags                : ${std.text.join(m.subjects, ", ")}")? }
+        if !m.description.is_empty() { writeln("Comments            : ${m.description}")? }
+        let kind = if mbook.is_azw3 { "AZW3/KF8" } else { "MOBI" }
+        writeln("Format              : $kind (compression=${mbook.compression}, records=${mbook.record_count})")?
+        writeln("Images              : ${mbook.images.len()}")?
+        return ()
+    }
     if caliblood.kfx.is_kfx(data.view_of()) || std.text.ascii_lower_str(path).ends_with(".kfx") {
         let kbook = try {
             caliblood.kfx.KfxBook.open(data.view_of())?
@@ -564,7 +674,7 @@ fn cmd_calibredb(args: Vec<str>) needs { std.sys.Env, std.sys.Fs, std.sys.Proces
                 i = i + 2
                 continue
             }
-        } else if a == "--for-machine" {
+        } else if a == "--for-machine" || a == "--all" {
             for_machine = true; i = i + 1; continue
         } else if a == "--to-dir" {
             if i + 1 < args.len() { to_dir = args[i + 1].clone(); i = i + 2; continue }
@@ -624,6 +734,35 @@ fn cmd_calibredb(args: Vec<str>) needs { std.sys.Env, std.sys.Fs, std.sys.Proces
             }
             let id = try { std.num.parse_u64(pos[0])? } catch { _ => 0 }
             caliblood.calibredb.cmd_embed_metadata(lib_path, id)?
+        } else if sub == "add" {
+            if pos.is_empty() {
+                std.sys.Stdio.eprintln("calibredb add: missing <file>")
+                return ()
+            }
+            caliblood.calibredb.cmd_add(lib_path, pos[0], title_opt, Option.None)?
+        } else if sub == "remove" {
+            if pos.is_empty() {
+                std.sys.Stdio.eprintln("calibredb remove: missing <id>")
+                return ()
+            }
+            let id = try { std.num.parse_u64(pos[0])? } catch { _ => 0 }
+            caliblood.calibredb.cmd_remove(lib_path, id)?
+        } else if sub == "add_format" {
+            if pos.len() < 2 {
+                std.sys.Stdio.eprintln("calibredb add_format: usage: add_format <id> <file>")
+                return ()
+            }
+            let id = try { std.num.parse_u64(pos[0])? } catch { _ => 0 }
+            caliblood.calibredb.cmd_add_format(lib_path, id, pos[1])?
+        } else if sub == "remove_format" {
+            if pos.len() < 2 {
+                std.sys.Stdio.eprintln("calibredb remove_format: usage: remove_format <id> <FORMAT>")
+                return ()
+            }
+            let id = try { std.num.parse_u64(pos[0])? } catch { _ => 0 }
+            caliblood.calibredb.cmd_remove_format(lib_path, id, pos[1])?
+        } else if sub == "backup_metadata" {
+            caliblood.calibredb.cmd_backup_metadata(lib_path, for_machine)?
         } else {
             std.sys.Stdio.eprintln("calibredb: unknown command '$sub'")
         }
