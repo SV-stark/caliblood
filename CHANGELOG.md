@@ -2,6 +2,16 @@
 
 All notable changes to **`caliblood`** will be documented in this file.
 
+## [0.4.0] - 2026-12-24
+
+### Added
+- **Reader Backend JSON API** (`api.blood`) — structured `--json` output for `meta` (EPUB/KFX/AZW3/MOBI), `toc` (EPUB/KFX), `chapter` (EPUB/KFX), and `search`.
+- **`search <file> <query> [--json] [--limit N]`** — case-insensitive full-text search across `EPUB`, `KFX`, `AZW3`, and `MOBI` books with UTF-8-safe snippet boundaries.
+- **`toc <file> [--json]`** — dedicated Table of Contents command for `EPUB` and `KFX`.
+- **`chapter <file> <index> [--html|--md|--json]`** — supports plain text, raw XHTML, Markdown, and JSON envelope output on `EPUB` and `KFX`.
+- **Documentation** — added [`API.md`](API.md) with full JSON schemas and Python/TypeScript caller examples.
+- **Unit tests** — added `json_quote escapes special characters` and `search_text_in_chapter finds case-insensitive matches` (13/13 passing).
+
 ## [0.3.0] - 2026-12-24
 
 ### Added

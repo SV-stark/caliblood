@@ -54,7 +54,7 @@ blood build --release -o caliblood.exe
 ./caliblood.exe convert book.epub book.md
 ```
 
-See [USAGE.md](USAGE.md) for the full command reference and [CHANGELOG.md](CHANGELOG.md) for release notes.
+See [API.md](API.md) for the ebook reader backend JSON API, [USAGE.md](USAGE.md) for the full command reference, and [CHANGELOG.md](CHANGELOG.md) for release notes.
 
 ## Project Structure
 

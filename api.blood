@@ -1,0 +1,191 @@
+namespace caliblood.api
+
+pub fn json_quote(s: str) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_byte(34) // '"'
+    let i: u64 = 0
+    while i < s.len() {
+        let b = s.byte(i)
+        if b == 34 { out.push_str("\\\"") }
+        else if b == 92 { out.push_str("\\\\") }
+        else if b == 10 { out.push_str("\\n") }
+        else if b == 13 { out.push_str("\\r") }
+        else if b == 9 { out.push_str("\\t") }
+        else if b < 32 { out.push_byte(32) }
+        else { out.push_byte(b) }
+        i = i + 1
+    }
+    out.push_byte(34)
+    try { out.to_str()? } catch { std.Malformed { .. } => "\"\"" }
+}
+
+pub fn json_str_array(items: Vec<str>) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_byte(91) // '['
+    let i = 0
+    while i < items.len() {
+        if i > 0 { out.push_byte(44) }
+        out.push_str(json_quote(items[i]))
+        i = i + 1
+    }
+    out.push_byte(93) // ']'
+    try { out.to_str()? } catch { std.Malformed { .. } => "[]" }
+}
+
+pub fn epub_meta_json(book: caliblood.epub.Epub) -> str {
+    let m = book.metadata
+    let out = std.bytes.Bytes.new()
+    out.push_str("{")
+    out.push_str("\"format\":\"epub\",")
+    out.push_str("\"version\":${json_quote(book.version)},")
+    out.push_str("\"title\":${json_quote(m.title)},")
+    out.push_str("\"title_sort\":${json_quote(m.title_sort)},")
+    out.push_str("\"authors\":${json_str_array(m.creators)},")
+    out.push_str("\"author_sort\":${json_quote(m.author_sort)},")
+    out.push_str("\"publisher\":${json_quote(m.publisher)},")
+    out.push_str("\"pubdate\":${json_quote(m.pubdate)},")
+    out.push_str("\"language\":${json_quote(m.language)},")
+    out.push_str("\"identifier\":${json_quote(m.identifier)},")
+    out.push_str("\"isbn\":${json_quote(m.isbn)},")
+    out.push_str("\"series\":${json_quote(m.series)},")
+    out.push_str("\"series_index\":${json_quote(m.series_index)},")
+    out.push_str("\"tags\":${json_str_array(m.subjects)},")
+    out.push_str("\"rating\":${json_quote(m.rating)},")
+    out.push_str("\"description\":${json_quote(m.description)},")
+    out.push_str("\"cover\":${json_quote(m.cover_href)},")
+    out.push_str("\"opf_path\":${json_quote(book.opf_path)},")
+    out.push_str("\"chapter_count\":${book.chapter_count()},")
+    out.push_str("\"toc_count\":${book.toc.len()}")
+    out.push_str("}")
+    try { out.to_str()? } catch { std.Malformed { .. } => "{}" }
+}
+
+pub fn kfx_meta_json(book: caliblood.kfx.KfxBook) -> str {
+    let m = book.metadata
+    let out = std.bytes.Bytes.new()
+    out.push_str("{")
+    out.push_str("\"format\":\"kfx\",")
+    out.push_str("\"version\":\"${book.version}\",")
+    out.push_str("\"title\":${json_quote(m.title)},")
+    out.push_str("\"authors\":${json_str_array(m.creators)},")
+    out.push_str("\"publisher\":${json_quote(m.publisher)},")
+    out.push_str("\"language\":${json_quote(m.language)},")
+    out.push_str("\"identifier\":${json_quote(m.identifier)},")
+    out.push_str("\"description\":${json_quote(m.description)},")
+    out.push_str("\"entities\":${book.entity_count},")
+    out.push_str("\"chapter_count\":${book.chapters.len()},")
+    out.push_str("\"image_count\":${book.media.len()},")
+    out.push_str("\"paragraph_count\":${book.paragraphs.len()},")
+    out.push_str("\"toc_count\":${book.toc_labels.len()}")
+    out.push_str("}")
+    try { out.to_str()? } catch { std.Malformed { .. } => "{}" }
+}
+
+pub fn mobi_meta_json(book: caliblood.mobi.MobiBook) -> str {
+    let m = book.metadata
+    let fmt = if book.is_azw3 { "azw3" } else { "mobi" }
+    let out = std.bytes.Bytes.new()
+    out.push_str("{")
+    out.push_str("\"format\":\"$fmt\",")
+    out.push_str("\"title\":${json_quote(m.title)},")
+    out.push_str("\"authors\":${json_str_array(m.creators)},")
+    out.push_str("\"publisher\":${json_quote(m.publisher)},")
+    out.push_str("\"pubdate\":${json_quote(m.pubdate)},")
+    out.push_str("\"language\":${json_quote(m.language)},")
+    out.push_str("\"isbn\":${json_quote(m.isbn)},")
+    out.push_str("\"tags\":${json_str_array(m.subjects)},")
+    out.push_str("\"description\":${json_quote(m.description)},")
+    out.push_str("\"compression\":${book.compression},")
+    out.push_str("\"record_count\":${book.record_count},")
+    out.push_str("\"image_count\":${book.images.len()}")
+    out.push_str("}")
+    try { out.to_str()? } catch { std.Malformed { .. } => "{}" }
+}
+
+pub fn epub_toc_json(book: caliblood.epub.Epub) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_byte(91)
+    let i = 0
+    while i < book.toc.len() {
+        if i > 0 { out.push_byte(44) }
+        let e = book.toc[i]
+        out.push_str("{\"index\":$i,\"label\":${json_quote(e.label)},\"href\":${json_quote(e.href)}}")
+        i = i + 1
+    }
+    out.push_byte(93)
+    try { out.to_str()? } catch { std.Malformed { .. } => "[]" }
+}
+
+pub fn kfx_toc_json(book: caliblood.kfx.KfxBook) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_byte(91)
+    let i = 0
+    while i < book.toc_labels.len() {
+        if i > 0 { out.push_byte(44) }
+        out.push_str("{\"index\":$i,\"label\":${json_quote(book.toc_labels[i])}}")
+        i = i + 1
+    }
+    out.push_byte(93)
+    try { out.to_str()? } catch { std.Malformed { .. } => "[]" }
+}
+
+pub fn make_snippet(text: str, pos: u64, qlen: u64) -> str {
+    let start = if pos > 40 { pos - 40 } else { 0u64 }
+    let end = if pos + qlen + 40 < text.len() { pos + qlen + 40 } else { text.len() }
+    let safe_start = text.floor_char_boundary(start)
+    let safe_end = text.floor_char_boundary(end)
+    text[safe_start..safe_end].clone().replace("\n", " ").replace("\r", " ").trim()
+}
+
+pub struct SearchHit {
+    pub chapter: u64
+    pub offset: u64
+    pub snippet: str
+}
+
+pub fn search_text_in_chapter(chapter_idx: u64, text: str, query_low: str, mut hits: Vec<SearchHit>, max_hits: u64) {
+    let low = std.text.ascii_lower_str(text)
+    let qlen = query_low.len()
+    if qlen == 0 { return () }
+    let pos: u64 = 0
+    while pos + qlen <= low.len() && hits.len() < max_hits {
+        let found: Option<u64> = try { Option.Some(low.find_from(query_low, pos)?) } catch { NotFound => Option.None }
+        match found {
+            Option.Some(at) => {
+                hits.push(SearchHit {
+                    chapter: chapter_idx,
+                    offset: at,
+                    snippet: make_snippet(text, at, qlen),
+                })
+                pos = at + qlen
+            }
+            Option.None => break,
+        }
+    }
+}
+
+pub fn hits_to_json(hits: Vec<SearchHit>) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_byte(91)
+    let i = 0
+    while i < hits.len() {
+        if i > 0 { out.push_byte(44) }
+        let h = hits[i]
+        out.push_str("{\"chapter\":${h.chapter},\"offset\":${h.offset},\"snippet\":${json_quote(h.snippet)}}")
+        i = i + 1
+    }
+    out.push_byte(93)
+    try { out.to_str()? } catch { std.Malformed { .. } => "[]" }
+}
+
+test "json_quote escapes special characters" {
+    assert json_quote("a\"b\\c\nd") == "\"a\\\"b\\\\c\\nd\""
+}
+
+test "search_text_in_chapter finds case-insensitive matches" {
+    let hits = Vec.new<SearchHit>()
+    search_text_in_chapter(2u64, "Down the Rabbit-Hole went Alice.", "rabbit", mut hits, 10u64)
+    assert hits.len() == 1
+    assert hits[0].chapter == 2u64
+    assert hits[0].snippet.contains("Rabbit")
+}
