@@ -11,6 +11,7 @@ All notable changes to **`caliblood`** will be documented in this file.
 - **Reader analytics, locations, CFI & fingerprint** (`reader_ext.blood`) — `caliblood analytics <file> [--json]` computing word/char counts, 250 wpm reading time, Kindle-style 128-byte locations, EPUB CFIs, and FNV-1a 64-bit fingerprint.
 - **RAG chunker** (`reader_ext.blood`) — `caliblood rag <file> [max_tokens] [--json]` producing token-bounded chunks with chapter index and CFI.
 - **Unit tests** — added 3 tests (`kfx writer roundtrip`, `sanitize_html`, `analytics and rag chunking`) — **16/16 passing**.
+- **Documentation** — updated `README.md` with `v0.4.0`–`v0.5.0` features, Blood `0.0.22+` compatibility, and new project modules.
 
 ## [0.4.0] - 2026-12-24
 
