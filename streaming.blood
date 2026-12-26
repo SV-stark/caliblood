@@ -1,0 +1,189 @@
+namespace caliblood.streaming
+
+const SIG_LOCAL: u32 = 0x04034b50
+const SIG_CENTRAL: u32 = 0x02014b50
+const SIG_EOCD: u32 = 0x06054b50
+
+pub struct StreamZip {
+    priv fd: std.os.Fd
+    pub file_size: u64
+    pub bytes_read: u64
+    pub entries: Vec<caliblood.zip.ZipEntry>
+}
+
+pub fn StreamZip.open(path: str) -> StreamZip needs { std.sys.Fs } fails { caliblood.zip.ZipError, std.sys.IoError } {
+    let fd = std.sys.Fs.open(path, std.sys.OpenHow.Read)?
+    let total = try { std.sys.Fs.size(fd)? } catch { e => { try { std.sys.Fs.close(move fd)? } catch { _ => {} }; fail e } }
+    if total < 22 {
+        std.sys.Fs.close(move fd)?
+        fail caliblood.zip.ZipError.BadFormat { msg: "file too small to be a ZIP archive" }
+    }
+
+    let tail_len = if total > 65557 { 65557u64 } else { total }
+    let tail_start = total - tail_len
+    let tail_buf = std.bytes.Bytes.with_capacity(tail_len)
+    let got_tail = try { std.sys.Fs.read_at(fd, tail_start, tail_len, mut tail_buf)? } catch { e => { try { std.sys.Fs.close(move fd)? } catch { _ => {} }; fail e } }
+    let tail = tail_buf.view_of()
+    let bytes_read = got_tail
+
+    let eocd_rel = got_tail
+    if got_tail < 22 {
+        std.sys.Fs.close(move fd)?
+        fail caliblood.zip.ZipError.Truncated { at: tail_start }
+    }
+    let i = got_tail - 22
+    loop {
+        if std.bytes.load_u32_le(tail, i) == SIG_EOCD {
+            let comment_len = std.bytes.load_u16_le(tail, i + 20).to_u64()
+            if i + 22 + comment_len <= got_tail {
+                eocd_rel = i
+                break
+            }
+        }
+        if i == 0 { break }
+        i = i - 1
+    }
+    if eocd_rel == got_tail {
+        std.sys.Fs.close(move fd)?
+        fail caliblood.zip.ZipError.BadFormat { msg: "End of Central Directory signature not found" }
+    }
+
+    let entry_count = std.bytes.load_u16_le(tail, eocd_rel + 10).to_u64()
+    let cd_size = std.bytes.load_u32_le(tail, eocd_rel + 12).to_u64()
+    let cd_offset = std.bytes.load_u32_le(tail, eocd_rel + 16).to_u64()
+    if cd_offset + cd_size > total {
+        std.sys.Fs.close(move fd)?
+        fail caliblood.zip.ZipError.Truncated { at: cd_offset }
+    }
+
+    let cd_buf = std.bytes.Bytes.with_capacity(cd_size)
+    let got_cd = try { std.sys.Fs.read_at(fd, cd_offset, cd_size, mut cd_buf)? } catch { e => { try { std.sys.Fs.close(move fd)? } catch { _ => {} }; fail e } }
+    bytes_read = bytes_read + got_cd
+    let cd = cd_buf.view_of()
+
+    let entries = Vec.with_capacity<caliblood.zip.ZipEntry>(entry_count)
+    let pos: u64 = 0
+    let idx: u64 = 0
+    while idx < entry_count {
+        if pos + 46 > got_cd {
+            std.sys.Fs.close(move fd)?
+            fail caliblood.zip.ZipError.Truncated { at: cd_offset + pos }
+        }
+        if std.bytes.load_u32_le(cd, pos) != SIG_CENTRAL {
+            std.sys.Fs.close(move fd)?
+            fail caliblood.zip.ZipError.BadFormat { msg: "invalid Central Directory header signature" }
+        }
+        let method = std.bytes.load_u16_le(cd, pos + 10)
+        let crc = std.bytes.load_u32_le(cd, pos + 16)
+        let comp_size = std.bytes.load_u32_le(cd, pos + 20).to_u64()
+        let uncomp_size = std.bytes.load_u32_le(cd, pos + 24).to_u64()
+        let name_len = std.bytes.load_u16_le(cd, pos + 28).to_u64()
+        let extra_len = std.bytes.load_u16_le(cd, pos + 30).to_u64()
+        let comment_len = std.bytes.load_u16_le(cd, pos + 32).to_u64()
+        let local_off = std.bytes.load_u32_le(cd, pos + 42).to_u64()
+        let name_start = pos + 46
+        let name_end = name_start + name_len
+        if name_end + extra_len + comment_len > got_cd {
+            std.sys.Fs.close(move fd)?
+            fail caliblood.zip.ZipError.Truncated { at: cd_offset + name_start }
+        }
+        let name = try {
+            std.text.from_utf8_slice(cd[name_start..name_end])?
+        } catch {
+            std.Malformed { .. } => {
+                std.sys.Fs.close(move fd)?
+                fail caliblood.zip.ZipError.BadFormat { msg: "entry filename is not valid UTF-8" }
+            }
+        }
+        entries.push(caliblood.zip.ZipEntry {
+            name: move name,
+            method: method,
+            crc32: crc,
+            compressed_size: comp_size,
+            uncompressed_size: uncomp_size,
+            local_header_offset: local_off,
+        })
+        pos = name_end + extra_len + comment_len
+        idx = idx + 1
+    }
+
+    StreamZip {
+        fd: fd,
+        file_size: total,
+        bytes_read: bytes_read,
+        entries: entries,
+    }
+}
+
+pub fn StreamZip.read_entry(mut sz: StreamZip, name: str) -> Vec<u8> needs { std.sys.Fs } fails { caliblood.zip.ZipError, std.sys.IoError } {
+    let found_idx: Option<u64> = Option.None
+    let i: u64 = 0
+    while i < sz.entries.len() {
+        if sz.entries[i].name == name {
+            found_idx = Option.Some(i)
+            break
+        }
+        i = i + 1
+    }
+    let eidx = match found_idx {
+        Option.Some(k) => k,
+        Option.None => fail caliblood.zip.ZipError.EntryNotFound { name: name.clone() },
+    }
+    let e = sz.entries[eidx]
+    let hdr_buf = std.bytes.Bytes.with_capacity(30)
+    let got_hdr = std.sys.Fs.read_at(sz.fd, e.local_header_offset, 30, mut hdr_buf)?
+    sz.bytes_read = sz.bytes_read + got_hdr
+    if got_hdr < 30 || std.bytes.load_u32_le(hdr_buf.view_of(), 0) != SIG_LOCAL {
+        fail caliblood.zip.ZipError.BadFormat { msg: "invalid local file header for $name" }
+    }
+    let name_len = std.bytes.load_u16_le(hdr_buf.view_of(), 26).to_u64()
+    let extra_len = std.bytes.load_u16_le(hdr_buf.view_of(), 28).to_u64()
+    let data_off = e.local_header_offset + 30 + name_len + extra_len
+
+    let data_buf = std.bytes.Bytes.with_capacity(e.compressed_size)
+    let got_data = std.sys.Fs.read_at(sz.fd, data_off, e.compressed_size, mut data_buf)?
+    sz.bytes_read = sz.bytes_read + got_data
+    if got_data < e.compressed_size {
+        fail caliblood.zip.ZipError.Truncated { at: data_off }
+    }
+
+    let out = if e.method == caliblood.zip.METHOD_STORE {
+        std.bytes.Bytes.into_vec(move data_buf)
+    } else if e.method == caliblood.zip.METHOD_DEFLATE {
+        let max_out = if e.uncompressed_size > 0 { e.uncompressed_size + 1024 } else { 64 * 1024 * 1024 }
+        try {
+            std.compress.deflate.inflate_raw(data_buf.view_of(), max_out)?
+        } catch {
+            std.compress.deflate.Error.Malformed => fail caliblood.zip.ZipError.DecompressFailed { msg: "malformed deflate stream" },
+            std.compress.deflate.Error.Truncated => fail caliblood.zip.ZipError.DecompressFailed { msg: "truncated deflate stream" },
+            std.compress.deflate.Error.OutputTooLarge => fail caliblood.zip.ZipError.DecompressFailed { msg: "decompressed entry exceeds limit" },
+            _ => fail caliblood.zip.ZipError.DecompressFailed { msg: "deflate decompression failed" },
+        }
+    } else {
+        fail caliblood.zip.ZipError.UnsupportedMethod { method: e.method }
+    }
+
+    let actual_crc = std.hash.crc32(out.view_of())
+    if actual_crc != e.crc32 {
+        fail caliblood.zip.ZipError.CrcMismatch { name: name.clone(), expected: e.crc32, actual: actual_crc }
+    }
+    out
+}
+
+pub fn StreamZip.close(move sz: StreamZip) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.close(move sz.fd)?
+}
+
+pub fn StreamZip.list_json(sz: StreamZip) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_str("{\"file_size\":${sz.file_size},\"bytes_read\":${sz.bytes_read},\"entries\":[")
+    let i: u64 = 0
+    while i < sz.entries.len() {
+        if i > 0 { out.push_str(",") }
+        let e = sz.entries[i]
+        out.push_str("{\"name\":${caliblood.api.json_quote(e.name)},\"method\":${e.method},\"compressed_size\":${e.compressed_size},\"uncompressed_size\":${e.uncompressed_size}}")
+        i = i + 1
+    }
+    out.push_str("]}")
+    try { out.to_str()? } catch { _ => "{}" }
+}

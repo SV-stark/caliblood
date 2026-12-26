@@ -23,7 +23,7 @@ fn writeln(s: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
     std.sys.Stdio.write_out("$s\n")?
 }
 
-const CALIBLOOD_VERSION: str = "0.6.0"
+const CALIBLOOD_VERSION: str = "0.7.0"
 
 fn normalize_args(args: Vec<str>) -> Vec<str> {
     let out = Vec.new<str>()
@@ -86,6 +86,32 @@ fn print_command_help(cmd: str) needs { std.sys.Stdio } fails { std.sys.IoError 
         writeln("Usage: caliblood search <file> <query> [--json] [--limit N]")?
     } else if cmd == "chapter" {
         writeln("Usage: caliblood chapter <file> <index> [--html|--md|--json]")?
+    } else if cmd == "fetch-meta" || cmd == "fetch-ebook-metadata" || cmd == "fetch_metadata" {
+        writeln("Usage: caliblood fetch-meta [options]")?
+        writeln("Options:")?
+        writeln("  -t, --title <TITLE>          Book title")?
+        writeln("  -a, --authors <AUTHORS>      Book author(s)")?
+        writeln("  -i, --isbn <ISBN>            Book ISBN")?
+        writeln("  -I, --identifier <TYPE:VAL>  Identifier (repeatable, e.g. isbn:978...)")?
+        writeln("  -o, --opf                    Output metadata as OPF XML")?
+        writeln("  --json                       Output metadata as JSON")?
+        writeln("  -c, --cover <FILE>           Download cover image to FILE")?
+        writeln("  -d, --timeout <SECONDS>      Request timeout in seconds (default 30)")?
+        writeln("  -p, --allowed-plugin <NAME>  Source filter: google, openlibrary (repeatable)")?
+        writeln("  -v, --verbose                Print request logs to stderr")?
+    } else if cmd == "render" {
+        writeln("Usage: caliblood render <file> [-o reader.html] [options]")?
+        writeln("Inputs: EPUB, FB2, CBZ, KFX, AZW3/MOBI, PDF (PDF.js)")?
+        writeln("Options: --theme light|sepia|dark|solarized --layout paginated|scroll|single|spread")?
+        writeln("         --rtl --vertical --font CSS --font-size N --margin PX --pdfjs-url URL")?
+    } else if cmd == "tts" {
+        writeln("Usage: caliblood tts <file> <chapter> [--ssml] [--lang CODE] [--rate PCT]")?
+    } else if cmd == "cfi" {
+        writeln("Usage: caliblood cfi <epubcfi(...)> [--compare <epubcfi(...)>] [--json]")?
+    } else if cmd == "stream-list" {
+        writeln("Usage: caliblood stream-list <file.epub|cbz|zip> [--json]")?
+    } else if cmd == "stream-entry" {
+        writeln("Usage: caliblood stream-entry <file.epub|cbz|zip> <entry> [-o out]")?
     } else {
         print_usage()?
     }
@@ -97,6 +123,12 @@ fn print_usage() needs { std.sys.Stdio } fails { std.sys.IoError } {
     writeln("Usage:")?
     writeln("  caliblood calibredb <cmd> [options]         Calibre library CLI (list/search/show_metadata/set_metadata/catalog/fts_index/clone/...)")?
     writeln("  caliblood meta <file> [options] [--json]     Read/update metadata (EPUB/KFX/AZW3/MOBI); --to-opf/--from-opf/--identifiers")?
+    writeln("  caliblood fetch-meta [options]               Fetch metadata & covers online (Google Books / Open Library)")?
+    writeln("  caliblood render <file> [-o out.html] [...]  Interactive HTML reader (paginated/RTL/CJK/SVG/TTS/PDF.js)")?
+    writeln("  caliblood tts <file> <idx> [--ssml]          Generate W3C SSML speech markup for a chapter")?
+    writeln("  caliblood cfi <cfi> [--compare <cfi>]        Parse, validate, and compare EPUB range CFIs")?
+    writeln("  caliblood stream-list <archive> [--json]     Low-memory on-demand ZIP/EPUB/CBZ directory list")?
+    writeln("  caliblood stream-entry <archive> <name>      Stream a single archive entry via pread")?
     writeln("  caliblood inspect <file-or-library> [--json] Inspect a book file or a Calibre library")?
     writeln("  caliblood toc <file> [--json]                List Table of Contents (EPUB/KFX)")?
     writeln("  caliblood chapter <file> <idx> [--html|--md|--json]  Extract chapter content")?
@@ -1153,6 +1185,39 @@ fn cmd_toc(args: Vec<str>) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.I
         std.sys.IoError { .. } => { std.sys.Stdio.eprintln("Failed to read file: $path"); return () }
     }
     let low_path = std.text.ascii_lower_str(path)
+    if low_path.ends_with(".fb2") {
+        let xml = try { std.sys.Fs.read_text(path)? } catch {
+            _ => { emit_err(json_out, "IO_ERROR", "Failed to read FB2: $path"); return () }
+        }
+        let fbook = caliblood.fb2.parse_fb2_xml(xml)
+        if json_out {
+            writeln(caliblood.fb2.fb2_meta_json(fbook))?
+        } else {
+            writeln("Title               : ${fbook.metadata.title}")?
+            if fbook.metadata.creators.len() > 0 { writeln("Author(s)           : ${std.text.join(fbook.metadata.creators, " & ")}")? }
+            if !fbook.metadata.publisher.is_empty() { writeln("Publisher           : ${fbook.metadata.publisher}")? }
+            if !fbook.metadata.pubdate.is_empty() { writeln("Published           : ${fbook.metadata.pubdate}")? }
+            if !fbook.metadata.isbn.is_empty() { writeln("ISBN                : ${fbook.metadata.isbn}")? }
+            writeln("Chapters            : ${fbook.chapters.len()}")?
+        }
+        return ()
+    }
+    if low_path.ends_with(".cbz") {
+        let raw = try { std.sys.Fs.read(path)? } catch {
+            _ => { emit_err(json_out, "IO_ERROR", "Failed to read CBZ: $path"); return () }
+        }
+        let cbook = try { caliblood.cbz.open_cbz(move raw, path)? } catch {
+            _ => { emit_err(json_out, "PARSE_ERROR", "Failed to parse CBZ: $path"); return () }
+        }
+        if json_out {
+            writeln(caliblood.cbz.cbz_meta_json(cbook))?
+        } else {
+            writeln("Title               : ${cbook.title}")?
+            writeln("Format              : CBZ (fixed-layout)")?
+            writeln("Pages               : ${cbook.pages.len()}")?
+        }
+        return ()
+    }
     if caliblood.kfx.is_kfx(data.view_of()) || low_path.ends_with(".kfx") {
         let kbook = try { caliblood.kfx.KfxBook.open(data.view_of())? } catch {
             _ => { emit_err(json_out, "PARSE_ERROR", "Failed to parse KFX: $path"); return () }
@@ -1922,7 +1987,355 @@ fn cmd_inspect(args: Vec<str>) needs { std.sys.Fs, std.sys.Stdio } fails { std.s
 }
 
 
-pub fn main() needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError } {
+fn cmd_fetch_meta(args: Vec<str>) needs { std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
+    let title = ""
+    let authors = ""
+    let isbn = ""
+    let identifiers = Vec.new<str>()
+    let allowed = Vec.new<str>()
+    let cover_out = ""
+    let timeout_s: u64 = 30
+    let opf_out = false
+    let json_out = false
+    let verbose = false
+
+    let i: u64 = 1
+    while i < args.len() {
+        let a = args[i]
+        if (a == "-t" || a == "--title") && i + 1 < args.len() {
+            title = args[i + 1].clone()
+            i = i + 2
+        } else if (a == "-a" || a == "--authors" || a == "--author") && i + 1 < args.len() {
+            authors = args[i + 1].clone()
+            i = i + 2
+        } else if (a == "-i" || a == "--isbn") && i + 1 < args.len() {
+            isbn = args[i + 1].clone()
+            i = i + 2
+        } else if (a == "-I" || a == "--identifier" || a == "--identifiers") && i + 1 < args.len() {
+            identifiers.push(args[i + 1].clone())
+            i = i + 2
+        } else if (a == "-c" || a == "--cover") && i + 1 < args.len() {
+            cover_out = args[i + 1].clone()
+            i = i + 2
+        } else if (a == "-d" || a == "--timeout") && i + 1 < args.len() {
+            let parsed = try { std.num.parse_u64(args[i + 1])? } catch { _ => 30u64 }
+            timeout_s = if parsed == 0 { 30u64 } else { parsed }
+            i = i + 2
+        } else if (a == "-p" || a == "--allowed-plugin" || a == "--plugin") && i + 1 < args.len() {
+            allowed.push(args[i + 1].clone())
+            i = i + 2
+        } else if a == "-o" || a == "--opf" {
+            opf_out = true
+            i = i + 1
+        } else if a == "--json" {
+            json_out = true
+            i = i + 1
+        } else if a == "-v" || a == "--verbose" {
+            verbose = true
+            i = i + 1
+        } else {
+            emit_err(json_out, "bad_arg", "fetch-meta: unknown option '$a' (try --help)")
+            return ()
+        }
+    }
+
+    if title.trim().is_empty() && authors.trim().is_empty() && isbn.trim().is_empty() && identifiers.len() == 0 {
+        emit_err(json_out, "missing_query", "fetch-meta: specify at least one of --title, --authors, --isbn, or --identifier")
+        return ()
+    }
+
+    let opts = caliblood.fetch_meta.FetchOptions {
+        title: title,
+        authors: authors,
+        isbn: isbn,
+        identifiers: identifiers,
+        timeout_s: timeout_s,
+        allowed_plugins: allowed,
+        cover_out: cover_out,
+        verbose: verbose,
+    }
+    let outcome = caliblood.fetch_meta.fetch_metadata(opts)
+    if !outcome.found {
+        let msg = if outcome.error.is_empty() {
+            "No matching metadata found"
+        } else {
+            "No matching metadata found (${outcome.error})"
+        }
+        emit_err(json_out, "not_found", msg)
+        std.sys.Process.exit(1)
+    }
+
+    if opf_out {
+        writeln(caliblood.epub.build_opf(outcome.meta))?
+    } else if json_out {
+        writeln(caliblood.fetch_meta.format_fetch_json(outcome))?
+    } else {
+        std.sys.Stdio.write_out(caliblood.fetch_meta.format_fetch_text(outcome))?
+    }
+}
+
+fn cmd_render(args: Vec<str>) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    if args.len() < 2 {
+        std.sys.Stdio.eprintln("render: usage: caliblood render <file> [-o reader.html] [options]")
+        return ()
+    }
+    let path = args[1]
+    let out_path = ""
+    let opts = caliblood.reader_ux.RenderOptions.default()
+    let i: u64 = 2
+    while i < args.len() {
+        let a = args[i]
+        if a == "-o" && i + 1 < args.len() {
+            out_path = args[i + 1].clone()
+            i = i + 2
+        } else if a == "--theme" && i + 1 < args.len() {
+            opts.theme = args[i + 1].clone()
+            i = i + 2
+        } else if a == "--layout" && i + 1 < args.len() {
+            opts.layout = args[i + 1].clone()
+            i = i + 2
+        } else if a == "--font" && i + 1 < args.len() {
+            opts.font_family = args[i + 1].clone()
+            i = i + 2
+        } else if a == "--font-size" && i + 1 < args.len() {
+            opts.font_size = try { std.num.parse_u64(args[i + 1])? } catch { _ => 18u64 }
+            i = i + 2
+        } else if a == "--margin" && i + 1 < args.len() {
+            opts.margin_px = try { std.num.parse_u64(args[i + 1])? } catch { _ => 40u64 }
+            i = i + 2
+        } else if a == "--pdfjs-url" && i + 1 < args.len() {
+            opts.pdfjs_url = args[i + 1].clone()
+            i = i + 2
+        } else if a == "--rtl" {
+            opts.direction = "rtl"
+            i = i + 1
+        } else if a == "--vertical" {
+            opts.writing_mode = "vertical-rl"
+            i = i + 1
+        } else {
+            i = i + 1
+        }
+    }
+
+    let low = std.text.ascii_lower_str(path)
+    let html = ""
+    if low.ends_with(".pdf") {
+        html = caliblood.reader_ux.render_pdf_html(path, path, opts)
+    } else if low.ends_with(".fb2") {
+        let xml = try { std.sys.Fs.read_text(path)? } catch {
+            _ => { std.sys.Stdio.eprintln("render: failed to read $path"); return () }
+        }
+        let fbook = caliblood.fb2.parse_fb2_xml(xml)
+        let chs = Vec.new<caliblood.reader_ux.ReaderChapter>()
+        let cov = caliblood.fb2.fb2_cover_data_uri(fbook)
+        if !cov.is_empty() {
+            chs.push(caliblood.reader_ux.ReaderChapter { title: "Cover", html: "<img src=\"$cov\" alt=\"Cover\"/>", is_image: true })
+        }
+        let k: u64 = 0
+        while k < fbook.chapters.len() {
+            chs.push(caliblood.reader_ux.ReaderChapter { title: fbook.chapters[k].title.clone(), html: fbook.chapters[k].html.clone(), is_image: false })
+            k = k + 1
+        }
+        html = caliblood.reader_ux.render_reader_html(fbook.metadata.title, std.text.join(fbook.metadata.creators, ", "), chs, opts)
+    } else if low.ends_with(".cbz") {
+        let raw = try { std.sys.Fs.read(path)? } catch {
+            _ => { std.sys.Stdio.eprintln("render: failed to read $path"); return () }
+        }
+        let cbook = try { caliblood.cbz.open_cbz(move raw, path)? } catch {
+            _ => { std.sys.Stdio.eprintln("render: failed to parse CBZ $path"); return () }
+        }
+        opts.fixed_layout = true
+        if opts.layout == "paginated" { opts.layout = "spread" }
+        let chs = Vec.new<caliblood.reader_ux.ReaderChapter>()
+        let k: u64 = 0
+        while k < cbook.pages.len() {
+            let uri = try { caliblood.cbz.cbz_page_data_uri(cbook, k)? } catch { _ => "" }
+            chs.push(caliblood.reader_ux.ReaderChapter { title: "Page ${k + 1}", html: "<img src=\"$uri\" alt=\"Page ${k + 1}\"/>", is_image: true })
+            k = k + 1
+        }
+        html = caliblood.reader_ux.render_reader_html(cbook.title, "CBZ Comic", chs, opts)
+    } else {
+        let raw = try { std.sys.Fs.read(path)? } catch {
+            _ => { std.sys.Stdio.eprintln("render: failed to read $path"); return () }
+        }
+        if caliblood.kfx.is_kfx(raw.view_of()) || low.ends_with(".kfx") {
+            let kbook = try { caliblood.kfx.KfxBook.open(raw.view_of())? } catch {
+                _ => { std.sys.Stdio.eprintln("render: failed to parse KFX $path"); return () }
+            }
+            let chs = Vec.new<caliblood.reader_ux.ReaderChapter>()
+            let k: u64 = 0
+            while k < kbook.chapters.len() {
+                let txt = caliblood.xml.escape_xml(std.text.join(kbook.chapters[k].paragraphs, "\n\n")).replace("\n\n", "</p><p>")
+                chs.push(caliblood.reader_ux.ReaderChapter { title: kbook.chapters[k].title.clone(), html: "<p>$txt</p>", is_image: false })
+                k = k + 1
+            }
+            html = caliblood.reader_ux.render_reader_html(kbook.metadata.title, std.text.join(kbook.metadata.creators, ", "), chs, opts)
+        } else if caliblood.mobi.is_mobi_or_azw3(raw.view_of()) || low.ends_with(".mobi") || low.ends_with(".azw3") {
+            let mbook = try { caliblood.mobi.MobiBook.open(raw.view_of())? } catch {
+                _ => { std.sys.Stdio.eprintln("render: failed to parse MOBI/AZW3 $path"); return () }
+            }
+            let chs = Vec.new<caliblood.reader_ux.ReaderChapter>()
+            let safe_html = caliblood.reader_ext.sanitize_html(mbook.html)
+            chs.push(caliblood.reader_ux.ReaderChapter { title: mbook.metadata.title.clone(), html: safe_html, is_image: false })
+            html = caliblood.reader_ux.render_reader_html(mbook.metadata.title, std.text.join(mbook.metadata.creators, ", "), chs, opts)
+        } else {
+            let book = try { caliblood.epub.Epub.open(move raw)? } catch {
+                e => { std.sys.Stdio.eprintln("render: ${format_epub_err(e)}"); return () }
+            }
+            let chs = Vec.new<caliblood.reader_ux.ReaderChapter>()
+            let k: u64 = 0
+            while k < book.chapter_count() {
+                let raw_html = try { book.chapter_xhtml(k)? } catch { _ => "" }
+                let safe_html = caliblood.reader_ext.sanitize_html(raw_html)
+                let lbl = if k < book.toc.len() { book.toc[k].label.clone() } else { "Chapter ${k + 1}" }
+                chs.push(caliblood.reader_ux.ReaderChapter { title: lbl, html: safe_html, is_image: false })
+                k = k + 1
+            }
+            html = caliblood.reader_ux.render_reader_html(book.metadata.title, std.text.join(book.metadata.creators, ", "), chs, opts)
+        }
+    }
+
+    if out_path.is_empty() {
+        std.sys.Stdio.write_out(html)?
+    } else {
+        std.sys.Fs.write(out_path, std.bytes.of_str(html))?
+        writeln("Wrote reader HTML: $out_path (${html.len()} bytes)")?
+    }
+}
+
+fn cmd_tts(args: Vec<str>) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    if args.len() < 3 {
+        std.sys.Stdio.eprintln("tts: usage: caliblood tts <file> <chapter> [--ssml] [--lang CODE] [--rate PCT]")
+        return ()
+    }
+    let path = args[1]
+    let idx = try { std.num.parse_u64(args[2])? } catch { _ => { std.sys.Stdio.eprintln("tts: invalid chapter index"); return () } }
+    let lang = "en-US"
+    let rate = "100%"
+    let i: u64 = 3
+    while i < args.len() {
+        if args[i] == "--lang" && i + 1 < args.len() { lang = args[i + 1].clone(); i = i + 2 }
+        else if args[i] == "--rate" && i + 1 < args.len() { rate = args[i + 1].clone(); i = i + 2 }
+        else { i = i + 1 }
+    }
+    let low = std.text.ascii_lower_str(path)
+    let title = "Chapter ${idx + 1}"
+    let text = ""
+    if low.ends_with(".fb2") {
+        let xml = try { std.sys.Fs.read_text(path)? } catch { _ => { std.sys.Stdio.eprintln("tts: failed to read $path"); return () } }
+        let fbook = caliblood.fb2.parse_fb2_xml(xml)
+        if idx >= fbook.chapters.len() { std.sys.Stdio.eprintln("tts: chapter index out of range"); return () }
+        title = fbook.chapters[idx].title.clone()
+        text = fbook.chapters[idx].text.clone()
+    } else {
+        let raw = try { std.sys.Fs.read(path)? } catch { _ => { std.sys.Stdio.eprintln("tts: failed to read $path"); return () } }
+        if caliblood.kfx.is_kfx(raw.view_of()) || low.ends_with(".kfx") {
+            let kbook = try { caliblood.kfx.KfxBook.open(raw.view_of())? } catch { _ => { std.sys.Stdio.eprintln("tts: failed to parse KFX"); return () } }
+            if idx >= kbook.chapters.len() { std.sys.Stdio.eprintln("tts: chapter index out of range"); return () }
+            title = kbook.chapters[idx].title.clone()
+            text = std.text.join(kbook.chapters[idx].paragraphs, "\n\n")
+        } else {
+            let book = try { caliblood.epub.Epub.open(move raw)? } catch { _ => { std.sys.Stdio.eprintln("tts: failed to parse EPUB"); return () } }
+            if idx >= book.chapter_count() { std.sys.Stdio.eprintln("tts: chapter index out of range"); return () }
+            title = if idx < book.toc.len() { book.toc[idx].label.clone() } else { "Chapter ${idx + 1}" }
+            text = try { book.chapter_text(idx)? } catch { _ => "" }
+        }
+    }
+    std.sys.Stdio.write_out(caliblood.reader_ux.generate_ssml(title, text, lang, rate))?
+}
+
+fn cmd_cfi(args: Vec<str>) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    if args.len() < 2 {
+        std.sys.Stdio.eprintln("cfi: usage: caliblood cfi <epubcfi(...)> [--compare <other>] [--json]")
+        return ()
+    }
+    let raw = args[1]
+    let cmp_target = ""
+    let json_out = false
+    let i: u64 = 2
+    while i < args.len() {
+        if args[i] == "--compare" && i + 1 < args.len() { cmp_target = args[i + 1].clone(); i = i + 2 }
+        else if args[i] == "--json" { json_out = true; i = i + 1 }
+        else { i = i + 1 }
+    }
+    if !cmp_target.is_empty() {
+        match caliblood.cfi.compare_cfi(raw, cmp_target) {
+            Option.Some(ord) => {
+                if json_out { writeln("{\"a\":${caliblood.api.json_quote(raw)},\"b\":${caliblood.api.json_quote(cmp_target)},\"order\":$ord}")? }
+                else { writeln("$ord")? }
+            }
+            Option.None => { emit_err(json_out, "BAD_ARG", "Invalid CFI syntax") }
+        }
+        return ()
+    }
+    writeln(caliblood.cfi.cfi_to_json(raw))?
+}
+
+fn cmd_stream_list(args: Vec<str>) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    if args.len() < 2 {
+        std.sys.Stdio.eprintln("stream-list: usage: caliblood stream-list <file.epub|cbz|zip> [--json]")
+        return ()
+    }
+    let path = args[1]
+    let json_out = false
+    let i: u64 = 2
+    while i < args.len() {
+        if args[i] == "--json" { json_out = true }
+        i = i + 1
+    }
+    let sz = try { caliblood.streaming.StreamZip.open(path)? } catch {
+        _ => { emit_err(json_out, "PARSE_ERROR", "Failed to open streaming ZIP: $path"); return () }
+    }
+    let out_text = if json_out {
+        sz.list_json()
+    } else {
+        let buf = std.bytes.Bytes.new()
+        buf.push_str("File size  : ${sz.file_size} bytes\n")
+        buf.push_str("Bytes read : ${sz.bytes_read} bytes (Central Directory only)\n")
+        buf.push_str("Entries    : ${sz.entries.len()}\n")
+        let k: u64 = 0
+        while k < sz.entries.len() {
+            let e = sz.entries[k]
+            buf.push_str("  ${e.uncompressed_size}\t${e.name}\n")
+            k = k + 1
+        }
+        try { buf.to_str()? } catch { _ => "" }
+    }
+    try { sz.close()? } catch { _ => {} }
+    std.sys.Stdio.write_out(out_text)?
+}
+
+fn cmd_stream_entry(args: Vec<str>) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    if args.len() < 3 {
+        std.sys.Stdio.eprintln("stream-entry: usage: caliblood stream-entry <file.epub|cbz|zip> <entry> [-o out]")
+        return ()
+    }
+    let path = args[1]
+    let entry = args[2]
+    let out_path = ""
+    if args.len() >= 5 && args[3] == "-o" { out_path = args[4].clone() }
+    let sz = try { caliblood.streaming.StreamZip.open(path)? } catch {
+        _ => { std.sys.Stdio.eprintln("stream-entry: failed to open $path"); return () }
+    }
+    let bytes = try { sz.read_entry(entry)? } catch {
+        _ => {
+            std.sys.Stdio.eprintln("stream-entry: entry not found or failed: $entry")
+            try { sz.close()? } catch { _ => {} }
+            return ()
+        }
+    }
+    let read_total = sz.bytes_read
+    let file_total = sz.file_size
+    try { sz.close()? } catch { _ => {} }
+    if !out_path.is_empty() {
+        std.sys.Fs.write(out_path, bytes)?
+        writeln("Extracted $entry -> $out_path (read $read_total / $file_total bytes from disk)")?
+    } else {
+        std.sys.Stdio.write_out(bytes.view_of())?
+    }
+}
+
+pub fn main() needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Process } fails { std.sys.IoError } {
     let args = normalize_args(std.os.args())
     if args.len() == 0 {
         print_usage()?
@@ -1969,6 +2382,18 @@ pub fn main() needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fa
         cmd_search(args)?
     } else if sub == "chapter" {
         cmd_chapter(args)?
+    } else if sub == "fetch-meta" || sub == "fetch-ebook-metadata" || sub == "fetch_metadata" {
+        cmd_fetch_meta(args)?
+    } else if sub == "render" {
+        cmd_render(args)?
+    } else if sub == "tts" {
+        cmd_tts(args)?
+    } else if sub == "cfi" {
+        cmd_cfi(args)?
+    } else if sub == "stream-list" {
+        cmd_stream_list(args)?
+    } else if sub == "stream-entry" {
+        cmd_stream_entry(args)?
     } else if sub.starts_with("-") {
         std.sys.Stdio.eprintln("caliblood: unknown option $sub (try --help)")
     } else if std.sys.Fs.exists(sub)? {

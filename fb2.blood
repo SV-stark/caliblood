@@ -1,0 +1,363 @@
+namespace caliblood.fb2
+
+pub struct Fb2Image {
+    pub id: str
+    pub content_type: str
+    pub base64: str
+}
+
+pub struct Fb2Chapter {
+    pub title: str
+    pub html: str
+    pub text: str
+}
+
+pub struct Fb2Book {
+    pub metadata: caliblood.epub.Metadata
+    pub chapters: Vec<Fb2Chapter>
+    pub images: Vec<Fb2Image>
+    pub cover_id: str
+}
+
+fn find_image_b64(images: Vec<Fb2Image>, id: str) -> Option<(str, str)> {
+    let clean = if id.starts_with("#") && id.len() > 1 { id[1..id.len()].clone() } else { id.clone() }
+    let i: u64 = 0
+    while i < images.len() {
+        if images[i].id == clean {
+            return Option.Some((images[i].content_type.clone(), images[i].base64.clone()))
+        }
+        i = i + 1
+    }
+    Option.None
+}
+
+fn clean_ws(s: str) -> str {
+    let t = s.trim()
+    while t.contains("\n") { t = t.replace("\n", " ") }
+    while t.contains("\r") { t = t.replace("\r", " ") }
+    while t.contains("\t") { t = t.replace("\t", " ") }
+    while t.contains("  ") { t = t.replace("  ", " ") }
+    t.trim()
+}
+
+pub fn parse_fb2_xml(xml_text: str) -> Fb2Book {
+    let events = caliblood.xml.parse(xml_text)
+    let meta = caliblood.epub.Metadata.empty()
+    let chapters = Vec.new<Fb2Chapter>()
+    let images = Vec.new<Fb2Image>()
+    let cover_id = ""
+
+    let in_title_info = false
+    let in_publish_info = false
+    let in_author = false
+    let in_annotation = false
+    let in_body = false
+    let in_section = false
+    let in_section_title = false
+    let in_binary = false
+    let in_note_body = false
+
+    let section_depth: u64 = 0
+    let author_first = ""
+    let author_middle = ""
+    let author_last = ""
+    let active_tag = ""
+
+    let cur_bin_id = ""
+    let cur_bin_ct = "image/jpeg"
+    let cur_bin_b64 = std.bytes.Bytes.new()
+
+    let cur_title = std.bytes.Bytes.new()
+    let cur_html = std.bytes.Bytes.new()
+    let cur_text = std.bytes.Bytes.new()
+    let desc_buf = std.bytes.Bytes.new()
+    let para_open = false
+
+    let i: u64 = 0
+    while i < events.len() {
+        match events[i] {
+            caliblood.xml.XmlEvent.StartElement { name, attrs, self_closing } => {
+                let ln = caliblood.xml.local_name(name)
+                active_tag = ln.clone()
+                if ln == "title-info" {
+                    in_title_info = true
+                } else if ln == "publish-info" {
+                    in_publish_info = true
+                } else if ln == "author" && in_title_info {
+                    in_author = true
+                    author_first = ""
+                    author_middle = ""
+                    author_last = ""
+                } else if ln == "annotation" && in_title_info {
+                    in_annotation = true
+                } else if ln == "image" && in_title_info {
+                    match caliblood.xml.get_attr(attrs.clone(), "l:href") {
+                        Option.Some(h) => {
+                            if cover_id.is_empty() {
+                                cover_id = if h.starts_with("#") && h.len() > 1 { h[1..h.len()].clone() } else { h }
+                            }
+                        }
+                        Option.None => match caliblood.xml.get_attr(attrs, "xlink:href") {
+                            Option.Some(h) => {
+                                if cover_id.is_empty() {
+                                    cover_id = if h.starts_with("#") && h.len() > 1 { h[1..h.len()].clone() } else { h }
+                                }
+                            }
+                            Option.None => {}
+                        },
+                    }
+                } else if ln == "body" {
+                    in_body = true
+                    let bname = match caliblood.xml.get_attr(attrs, "name") {
+                        Option.Some(n) => n,
+                        Option.None => "",
+                    }
+                    in_note_body = bname == "notes" || bname == "comments"
+                } else if ln == "section" && in_body {
+                    section_depth = section_depth + 1
+                    if section_depth == 1 {
+                        in_section = true
+                        cur_title.clear()
+                        cur_html.clear()
+                        cur_text.clear()
+                    }
+                } else if ln == "title" && in_section {
+                    in_section_title = true
+                } else if ln == "p" && in_section && !in_section_title {
+                    cur_html.push_str("<p>")
+                    para_open = true
+                } else if ln == "subtitle" && in_section {
+                    cur_html.push_str("<h3>")
+                } else if ln == "emphasis" && in_section {
+                    cur_html.push_str("<em>")
+                } else if ln == "strong" && in_section {
+                    cur_html.push_str("<strong>")
+                } else if ln == "empty-line" && in_section {
+                    cur_html.push_str("<br/>")
+                    cur_text.push_str("\n")
+                } else if ln == "a" && in_section {
+                    let href = match caliblood.xml.get_attr(attrs.clone(), "l:href") {
+                        Option.Some(h) => h,
+                        Option.None => match caliblood.xml.get_attr(attrs.clone(), "xlink:href") {
+                            Option.Some(h) => h,
+                            Option.None => match caliblood.xml.get_attr(attrs, "href") {
+                                Option.Some(h) => h,
+                                Option.None => "",
+                            },
+                        },
+                    }
+                    cur_html.push_str("<a href=\"${caliblood.xml.escape_xml(href)}\">")
+                } else if ln == "binary" {
+                    in_binary = true
+                    cur_bin_id = match caliblood.xml.get_attr(attrs.clone(), "id") {
+                        Option.Some(v) => v,
+                        Option.None => "",
+                    }
+                    cur_bin_ct = match caliblood.xml.get_attr(attrs, "content-type") {
+                        Option.Some(v) => v,
+                        Option.None => "image/jpeg",
+                    }
+                    cur_bin_b64.clear()
+                }
+                if self_closing && ln == "p" && para_open {
+                    cur_html.push_str("</p>\n")
+                    cur_text.push_str("\n")
+                    para_open = false
+                }
+            }
+            caliblood.xml.XmlEvent.EndElement { name } => {
+                let ln = caliblood.xml.local_name(name)
+                if ln == "title-info" {
+                    in_title_info = false
+                } else if ln == "publish-info" {
+                    in_publish_info = false
+                } else if ln == "author" && in_author {
+                    in_author = false
+                    let parts = Vec.new<str>()
+                    if !author_first.is_empty() { parts.push(author_first.clone()) }
+                    if !author_middle.is_empty() { parts.push(author_middle.clone()) }
+                    if !author_last.is_empty() { parts.push(author_last.clone()) }
+                    if parts.len() > 0 {
+                        meta.creators.push(std.text.join(parts, " "))
+                    }
+                } else if ln == "annotation" && in_annotation {
+                    in_annotation = false
+                } else if ln == "body" {
+                    in_body = false
+                    in_note_body = false
+                } else if ln == "title" && in_section_title {
+                    in_section_title = false
+                    let t = clean_ws(try { cur_title.to_str()? } catch { _ => "" })
+                    if !t.is_empty() {
+                        cur_html.push_str("<h2>${caliblood.xml.escape_xml(t)}</h2>\n")
+                        cur_text.push_str("$t\n\n")
+                    }
+                } else if ln == "p" && in_section && !in_section_title {
+                    cur_html.push_str("</p>\n")
+                    cur_text.push_str("\n\n")
+                    para_open = false
+                } else if ln == "subtitle" && in_section {
+                    cur_html.push_str("</h3>\n")
+                    cur_text.push_str("\n\n")
+                } else if ln == "emphasis" && in_section {
+                    cur_html.push_str("</em>")
+                } else if ln == "strong" && in_section {
+                    cur_html.push_str("</strong>")
+                } else if ln == "a" && in_section {
+                    cur_html.push_str("</a>")
+                } else if ln == "section" && in_section {
+                    if section_depth == 1 {
+                        let t = clean_ws(try { cur_title.to_str()? } catch { _ => "" })
+                        let title_final = if !t.is_empty() {
+                            t
+                        } else if in_note_body {
+                            "Notes"
+                        } else {
+                            "Chapter ${chapters.len() + 1}"
+                        }
+                        let h = try { cur_html.to_str()? } catch { _ => "" }
+                        let tx = (try { cur_text.to_str()? } catch { _ => "" }).trim()
+                        if !tx.is_empty() || !h.is_empty() {
+                            chapters.push(Fb2Chapter { title: title_final, html: h, text: tx })
+                        }
+                        in_section = false
+                    }
+                    if section_depth > 0 { section_depth = section_depth - 1 }
+                } else if ln == "binary" && in_binary {
+                    in_binary = false
+                    let b64 = (try { cur_bin_b64.to_str()? } catch { _ => "" }).replace("\n", "").replace("\r", "").replace(" ", "").trim()
+                    if !cur_bin_id.is_empty() && !b64.is_empty() {
+                        images.push(Fb2Image { id: cur_bin_id.clone(), content_type: cur_bin_ct.clone(), base64: b64 })
+                    }
+                }
+                if active_tag == ln { active_tag = "" }
+            }
+            caliblood.xml.XmlEvent.Text { text } => {
+                if in_binary {
+                    cur_bin_b64.push_str(text)
+                } else if in_title_info {
+                    let t = clean_ws(text)
+                    if !t.is_empty() {
+                        if in_author {
+                            if active_tag == "first-name" { author_first = t }
+                            else if active_tag == "middle-name" { author_middle = t }
+                            else if active_tag == "last-name" { author_last = t }
+                        } else if in_annotation {
+                            if desc_buf.len() > 0 { desc_buf.push_str(" ") }
+                            desc_buf.push_str(t)
+                        } else if active_tag == "book-title" && meta.title.is_empty() {
+                            meta.title = t
+                        } else if active_tag == "genre" {
+                            meta.subjects.push(t)
+                        } else if active_tag == "lang" && meta.language.is_empty() {
+                            meta.language = t
+                        } else if active_tag == "date" && meta.pubdate.is_empty() {
+                            meta.pubdate = t
+                        }
+                    }
+                } else if in_publish_info {
+                    let t = clean_ws(text)
+                    if !t.is_empty() {
+                        if active_tag == "publisher" && meta.publisher.is_empty() {
+                            meta.publisher = t
+                        } else if active_tag == "year" && meta.pubdate.is_empty() {
+                            meta.pubdate = t
+                        } else if active_tag == "isbn" && meta.isbn.is_empty() {
+                            meta.isbn = t.clone()
+                            meta.identifier = t
+                        }
+                    }
+                } else if in_section {
+                    if in_section_title {
+                        if cur_title.len() > 0 { cur_title.push_str(" ") }
+                        cur_title.push_str(text)
+                    } else {
+                        cur_html.push_str(caliblood.xml.escape_xml(text))
+                        cur_text.push_str(text)
+                    }
+                }
+            }
+        }
+        i = i + 1
+    }
+
+    let d = (try { desc_buf.to_str()? } catch { _ => "" }).trim()
+    if !d.is_empty() { meta.description = d }
+    if !cover_id.is_empty() {
+        meta.cover_id = cover_id.clone()
+        meta.cover_href = cover_id.clone()
+    }
+    Fb2Book {
+        metadata: meta,
+        chapters: chapters,
+        images: images,
+        cover_id: cover_id,
+    }
+}
+
+pub fn fb2_cover_data_uri(book: Fb2Book) -> str {
+    if book.cover_id.is_empty() { return "" }
+    match find_image_b64(book.images, book.cover_id) {
+        Option.Some((ct, b64)) => "data:$ct;base64,$b64",
+        Option.None => "",
+    }
+}
+
+pub fn fb2_meta_json(book: Fb2Book) -> str {
+    let m = book.metadata
+    let out = std.bytes.Bytes.new()
+    out.push_str("{\"format\":\"fb2\",")
+    out.push_str("\"title\":${caliblood.api.json_quote(m.title)},")
+    out.push_str("\"authors\":${caliblood.api.json_str_array(m.creators)},")
+    out.push_str("\"publisher\":${caliblood.api.json_quote(m.publisher)},")
+    out.push_str("\"pubdate\":${caliblood.api.json_quote(m.pubdate)},")
+    out.push_str("\"language\":${caliblood.api.json_quote(m.language)},")
+    out.push_str("\"isbn\":${caliblood.api.json_quote(m.isbn)},")
+    out.push_str("\"tags\":${caliblood.api.json_str_array(m.subjects)},")
+    out.push_str("\"description\":${caliblood.api.json_quote(m.description)},")
+    out.push_str("\"chapter_count\":${book.chapters.len()},")
+    out.push_str("\"image_count\":${book.images.len()}}")
+    try { out.to_str()? } catch { _ => "{}" }
+}
+
+pub fn fb2_toc_json(book: Fb2Book) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_str("[")
+    let i: u64 = 0
+    while i < book.chapters.len() {
+        if i > 0 { out.push_str(",") }
+        out.push_str("{\"index\":$i,\"label\":${caliblood.api.json_quote(book.chapters[i].title)}}")
+        i = i + 1
+    }
+    out.push_str("]")
+    try { out.to_str()? } catch { _ => "[]" }
+}
+
+test "fb2 parse basic metadata and chapter" {
+    let sample = r#"<?xml version="1.0" encoding="utf-8"?>
+<FictionBook xmlns="http://www.gribuser.ru/xml/fictionbook/2.0" xmlns:l="http://www.w3.org/1999/xlink">
+  <description>
+    <title-info>
+      <genre>sf</genre>
+      <author><first-name>Frank</first-name><last-name>Herbert</last-name></author>
+      <book-title>Dune</book-title>
+      <annotation><p>Desert planet Arrakis.</p></annotation>
+      <lang>en</lang>
+    </title-info>
+    <publish-info><publisher>Chilton</publisher><year>1965</year><isbn>9780441172719</isbn></publish-info>
+  </description>
+  <body>
+    <section><title><p>Book One</p></title><p>A beginning is the time for taking care.</p></section>
+  </body>
+</FictionBook>"#
+    let book = parse_fb2_xml(sample)
+    assert(book.metadata.title == "Dune")
+    assert(book.metadata.creators.len() == 1)
+    assert(book.metadata.creators[0] == "Frank Herbert")
+    assert(book.metadata.publisher == "Chilton")
+    assert(book.metadata.pubdate == "1965")
+    assert(book.metadata.isbn == "9780441172719")
+    assert(book.chapters.len() == 1)
+    assert(book.chapters[0].title == "Book One")
+    assert(book.chapters[0].text.contains("taking care"))
+}

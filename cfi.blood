@@ -1,0 +1,180 @@
+namespace caliblood.cfi
+
+pub struct CfiStep {
+    pub index: u64
+    pub id: str
+}
+
+pub struct CfiPoint {
+    pub path_steps: Vec<Vec<CfiStep>>
+    pub char_offset: Option<u64>
+}
+
+pub struct CfiRange {
+    pub is_range: bool
+    pub start: CfiPoint
+    pub end: Option<CfiPoint>
+}
+
+fn parse_steps(seg: str) -> (Vec<CfiStep>, Option<u64>) {
+    let steps = Vec.new<CfiStep>()
+    let char_off: Option<u64> = Option.None
+    let main = seg.clone()
+    let colon: Option<u64> = try { Option.Some(seg.find(":")?) } catch { _ => Option.None }
+    if colon is Option.Some(cp) {
+        let off_str = seg[(cp + 1)..seg.len()].trim()
+        char_off = try { Option.Some(std.num.parse_u64(off_str)?) } catch { _ => Option.None }
+        main = seg[0..cp].clone()
+    }
+    let parts = main.split("/")
+    let i: u64 = 0
+    while i < parts.len() {
+        let part = parts[i].trim()
+        if !part.is_empty() {
+            let id = ""
+            let num_str = part.clone()
+            let br: Option<u64> = try { Option.Some(part.find("[")?) } catch { _ => Option.None }
+            if br is Option.Some(bp) {
+                num_str = part[0..bp].clone()
+                let rest = part[(bp + 1)..part.len()].clone()
+                let eb: Option<u64> = try { Option.Some(rest.find("]")?) } catch { _ => Option.None }
+                if eb is Option.Some(ep) {
+                    id = rest[0..ep].clone()
+                }
+            }
+            let idx: u64 = try { std.num.parse_u64(num_str)? } catch { _ => 0u64 }
+            steps.push(CfiStep { index: idx, id: id })
+        }
+        i = i + 1
+    }
+    (steps, char_off)
+}
+
+fn parse_point(s: str) -> CfiPoint {
+    let path_steps = Vec.new<Vec<CfiStep>>()
+    let final_off: Option<u64> = Option.None
+    let segs = s.split("!")
+    let i: u64 = 0
+    while i < segs.len() {
+        let (st, off) = parse_steps(segs[i])
+        path_steps.push(st)
+        if i + 1 == segs.len() {
+            final_off = off
+        }
+        i = i + 1
+    }
+    CfiPoint { path_steps: path_steps, char_offset: final_off }
+}
+
+pub fn parse_cfi(raw: str) -> Option<CfiRange> {
+    let s = raw.trim()
+    if !s.starts_with("epubcfi(") || !s.ends_with(")") {
+        return Option.None
+    }
+    let inner = s[8..(s.len() - 1)].clone()
+    if inner.is_empty() { return Option.None }
+    let commas = inner.split(",")
+    if commas.len() == 1 {
+        return Option.Some(CfiRange {
+            is_range: false,
+            start: parse_point(commas[0]),
+            end: Option.None,
+        })
+    }
+    if commas.len() == 2 {
+        return Option.Some(CfiRange {
+            is_range: true,
+            start: parse_point(commas[0]),
+            end: Option.Some(parse_point(commas[1])),
+        })
+    }
+    // RFC-style parent,start,end range: base + start, base + end
+    let base = commas[0]
+    let p_start = parse_point("$base${commas[1]}")
+    let p_end = parse_point("$base${commas[2]}")
+    Option.Some(CfiRange {
+        is_range: true,
+        start: p_start,
+        end: Option.Some(p_end),
+    })
+}
+
+pub fn build_range_cfi(chapter_idx: u64, elem_step: u64, start_off: u64, end_off: u64) -> str {
+    let spine_step = (chapter_idx + 1) * 2
+    "epubcfi(/6/$spine_step!/4/$elem_step/1:$start_off,/4/$elem_step/1:$end_off)"
+}
+
+pub fn build_point_cfi(chapter_idx: u64, elem_step: u64, char_off: u64) -> str {
+    let spine_step = (chapter_idx + 1) * 2
+    "epubcfi(/6/$spine_step!/4/$elem_step/1:$char_off)"
+}
+
+fn compare_steps(a: Vec<CfiStep>, b: Vec<CfiStep>) -> i64 {
+    let min_l = if a.len() < b.len() { a.len() } else { b.len() }
+    let i: u64 = 0
+    while i < min_l {
+        if a[i].index < b[i].index { return -1 }
+        if a[i].index > b[i].index { return 1 }
+        i = i + 1
+    }
+    if a.len() < b.len() { return -1 }
+    if a.len() > b.len() { return 1 }
+    0
+}
+
+pub fn compare_points(a: CfiPoint, b: CfiPoint) -> i64 {
+    let min_s = if a.path_steps.len() < b.path_steps.len() { a.path_steps.len() } else { b.path_steps.len() }
+    let i: u64 = 0
+    while i < min_s {
+        let c = compare_steps(a.path_steps[i], b.path_steps[i])
+        if c != 0 { return c }
+        i = i + 1
+    }
+    if a.path_steps.len() < b.path_steps.len() { return -1 }
+    if a.path_steps.len() > b.path_steps.len() { return 1 }
+    let oa = match a.char_offset { Option.Some(x) => x, Option.None => 0u64 }
+    let ob = match b.char_offset { Option.Some(x) => x, Option.None => 0u64 }
+    if oa < ob { -1 } else if oa > ob { 1 } else { 0 }
+}
+
+pub fn compare_cfi(a: str, b: str) -> Option<i64> {
+    let pa = match parse_cfi(a) { Option.Some(x) => x, Option.None => { return Option.None } }
+    let pb = match parse_cfi(b) { Option.Some(x) => x, Option.None => { return Option.None } }
+    Option.Some(compare_points(pa.start, pb.start))
+}
+
+pub fn cfi_to_json(raw: str) -> str {
+    match parse_cfi(raw) {
+        Option.Some(r) => {
+            let out = std.bytes.Bytes.new()
+            out.push_str("{\"valid\":true,\"cfi\":${caliblood.api.json_quote(raw)},")
+            out.push_str("\"is_range\":${if r.is_range { "true" } else { "false" }},")
+            let spine: u64 = 0
+            if r.start.path_steps.len() > 0 && r.start.path_steps[0].len() >= 2 {
+                spine = r.start.path_steps[0][1].index
+            }
+            let chapter_idx: u64 = if spine >= 2 { (spine / 2) - 1 } else { 0 }
+            let start_off: u64 = match r.start.char_offset { Option.Some(x) => x, Option.None => 0u64 }
+            out.push_str("\"chapter_index\":$chapter_idx,\"start_offset\":$start_off")
+            match r.end {
+                Option.Some(ep) => {
+                    let end_off: u64 = match ep.char_offset { Option.Some(x) => x, Option.None => 0u64 }
+                    out.push_str(",\"end_offset\":$end_off")
+                }
+                Option.None => {}
+            }
+            out.push_str("}")
+            try { out.to_str()? } catch { _ => "{\"valid\":false}" }
+        }
+        Option.None => "{\"valid\":false,\"cfi\":${caliblood.api.json_quote(raw)}}",
+    }
+}
+
+test "cfi parse build and compare" {
+    let c1 = build_range_cfi(1, 2, 10, 42)
+    assert(c1 == "epubcfi(/6/4!/4/2/1:10,/4/2/1:42)")
+    let c2 = build_point_cfi(1, 2, 25)
+    assert(compare_cfi(c1, c2) == Option.Some(-1))
+    assert(compare_cfi(c2, c1) == Option.Some(1))
+    assert(compare_cfi(c1, c1) == Option.Some(0))
+}

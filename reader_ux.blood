@@ -1,0 +1,246 @@
+namespace caliblood.reader_ux
+
+pub struct ReaderChapter {
+    pub title: str
+    pub html: str
+    pub is_image: bool
+}
+
+pub struct RenderOptions {
+    pub theme: str
+    pub layout: str
+    pub direction: str
+    pub writing_mode: str
+    pub font_family: str
+    pub font_size: u64
+    pub line_height: str
+    pub margin_px: u64
+    pub fixed_layout: bool
+    pub pdfjs_url: str
+}
+
+pub fn RenderOptions.default() -> RenderOptions {
+    RenderOptions {
+        theme: "light",
+        layout: "paginated",
+        direction: "ltr",
+        writing_mode: "horizontal-tb",
+        font_family: "Georgia, serif",
+        font_size: 18,
+        line_height: "1.6",
+        margin_px: 40,
+        fixed_layout: false,
+        pdfjs_url: "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/4.2.67/pdf.min.mjs",
+    }
+}
+
+pub fn generate_ssml(title: str, text: str, lang: str, rate: str) -> str {
+    let eff_lang = if lang.trim().is_empty() { "en-US" } else { lang.trim() }
+    let eff_rate = if rate.trim().is_empty() { "100%" } else { rate.trim() }
+    let out = std.bytes.Bytes.new()
+    out.push_str("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n")
+    out.push_str("<speak version=\"1.0\" xmlns=\"http://www.w3.org/2001/10/synthesis\" xml:lang=\"${caliblood.xml.escape_xml(eff_lang)}\">\n")
+    out.push_str("  <prosody rate=\"${caliblood.xml.escape_xml(eff_rate)}\">\n")
+    if !title.trim().is_empty() {
+        out.push_str("    <p><s>${caliblood.xml.escape_xml(title.trim())}</s></p>\n")
+        out.push_str("    <break time=\"400ms\"/>\n")
+    }
+    let paras = text.split("\n\n")
+    let i: u64 = 0
+    while i < paras.len() {
+        let p = paras[i].replace("\n", " ").trim()
+        if !p.is_empty() {
+            out.push_str("    <p><s>${caliblood.xml.escape_xml(p)}</s></p>\n")
+        }
+        i = i + 1
+    }
+    out.push_str("  </prosody>\n")
+    out.push_str("</speak>\n")
+    try { out.to_str()? } catch { _ => "" }
+}
+
+fn build_chapters_json(chapters: Vec<ReaderChapter>) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_str("[")
+    let i: u64 = 0
+    while i < chapters.len() {
+        if i > 0 { out.push_str(",") }
+        let ch = chapters[i]
+        out.push_str("{\"index\":$i,\"title\":${caliblood.api.json_quote(ch.title)},\"html\":${caliblood.api.json_quote(ch.html)},\"isImage\":${if ch.is_image { "true" } else { "false" }}}")
+        i = i + 1
+    }
+    out.push_str("]")
+    try { out.to_str()? } catch { _ => "[]" }
+}
+
+pub fn render_reader_html(title: str, authors: str, chapters: Vec<ReaderChapter>, opts: RenderOptions) -> str {
+    let safe_title = caliblood.xml.escape_xml(if title.is_empty() { "caliblood Reader" } else { title })
+    let safe_authors = caliblood.xml.escape_xml(authors)
+    let chapters_json = build_chapters_json(chapters)
+    let init_json = "{\"theme\":${caliblood.api.json_quote(opts.theme)},\"layout\":${caliblood.api.json_quote(opts.layout)},\"dir\":${caliblood.api.json_quote(opts.direction)},\"wm\":${caliblood.api.json_quote(opts.writing_mode)},\"font\":${caliblood.api.json_quote(opts.font_family)},\"size\":${opts.font_size},\"lh\":${caliblood.api.json_quote(opts.line_height)},\"margin\":${opts.margin_px},\"fixed\":${if opts.fixed_layout { "true" } else { "false" }}}"
+
+    let out = std.bytes.Bytes.new()
+    out.push_str("<!doctype html>\n<html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\n")
+    out.push_str("<title>$safe_title — caliblood</title>\n<style>\n")
+    out.push_str(":root{--bg:#ffffff;--fg:#1c1c1e;--muted:#666;--bar:#f4f4f5;--border:#ddd;--accent:#c41224;--font:Georgia,serif;--size:18px;--lh:1.6;--margin:40px;--wm:horizontal-tb;}\n")
+    out.push_str("[data-theme=sepia]{--bg:#f4ecd8;--fg:#3b2f2f;--bar:#ebe0c6;--border:#d4c5a3;}\n")
+    out.push_str("[data-theme=dark]{--bg:#121214;--fg:#e8e6e3;--muted:#999;--bar:#1c1c20;--border:#2e2e34;}\n")
+    out.push_str("[data-theme=solarized]{--bg:#002b36;--fg:#93a1a1;--muted:#657b83;--bar:#073642;--border:#0b4b5a;}\n")
+    out.push_str("*{box-sizing:border-box}html,body{margin:0;height:100%;background:var(--bg);color:var(--fg);font-family:system-ui,sans-serif;overflow:hidden}\n")
+    out.push_str("#bar{height:44px;background:var(--bar);border-bottom:1px solid var(--border);display:flex;align-items:center;gap:8px;padding:0 12px;font-size:13px}\n")
+    out.push_str("#bar select,#bar button,#bar input{background:var(--bg);color:var(--fg);border:1px solid var(--border);border-radius:4px;padding:3px 7px;font-size:12px;cursor:pointer}\n")
+    out.push_str("#stage{position:relative;height:calc(100% - 76px);width:100%;overflow:hidden}\n")
+    out.push_str("#content{height:100%;width:100%;padding:var(--margin);font-family:var(--font);font-size:var(--size);line-height:var(--lh);writing-mode:var(--wm);overflow:auto;position:relative;z-index:1}\n")
+    out.push_str("#content.paginated{column-width:460px;column-gap:48px;column-fill:auto;overflow-x:auto;overflow-y:hidden;scroll-behavior:smooth}\n")
+    out.push_str("#content.spread{display:grid;grid-template-columns:1fr 1fr;gap:12px;align-items:center;justify-items:center;overflow:auto}\n")
+    out.push_str("#content.single{display:flex;align-items:center;justify-content:center;overflow:auto}\n")
+    out.push_str("#content img{max-width:100%;max-height:calc(100vh - 140px);height:auto;display:block;margin:0 auto}\n")
+    out.push_str("#overlayer{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;z-index:2}\n")
+    out.push_str("#foot{height:32px;background:var(--bar);border-top:1px solid var(--border);display:flex;align-items:center;justify-content:space-between;padding:0 12px;font-size:12px;color:var(--muted)}\n")
+    out.push_str("#toc-panel{display:none;position:fixed;top:44px;left:0;bottom:32px;width:280px;background:var(--bar);border-right:1px solid var(--border);overflow:auto;z-index:10;padding:8px}\n")
+    out.push_str("#toc-panel button{display:block;width:100%;text-align:left;background:transparent;border:0;color:var(--fg);padding:6px 8px;cursor:pointer;border-radius:4px}\n")
+    out.push_str("#toc-panel button:hover{background:var(--bg)}\n")
+    out.push_str("#fn-modal{display:none;position:fixed;right:18px;bottom:46px;max-width:380px;background:var(--bar);border:1px solid var(--accent);border-radius:8px;padding:12px;z-index:20;box-shadow:0 8px 24px rgba(0,0,0,.25)}\n")
+    out.push_str("</style></head><body>\n")
+    out.push_str("<div id=\"bar\">")
+    out.push_str("<button id=\"btn-toc\">TOC</button>")
+    out.push_str("<strong style=\"max-width:220px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap\">$safe_title</strong>")
+    out.push_str("<span style=\"color:var(--muted);font-size:12px\">$safe_authors</span>")
+    out.push_str("<span style=\"flex:1\"></span>")
+    out.push_str("<select id=\"sel-theme\"><option value=\"light\">Light</option><option value=\"sepia\">Sepia</option><option value=\"dark\">Dark</option><option value=\"solarized\">Solarized</option></select>")
+    out.push_str("<select id=\"sel-layout\"><option value=\"paginated\">Paginated</option><option value=\"scroll\">Scroll</option><option value=\"single\">Single Page</option><option value=\"spread\">2-Page Spread</option></select>")
+    out.push_str("<select id=\"sel-dir\"><option value=\"ltr\">LTR</option><option value=\"rtl\">RTL</option><option value=\"vertical-rl\">Vertical CJK</option></select>")
+    out.push_str("<select id=\"sel-font\"><option value=\"Georgia, serif\">Serif</option><option value=\"system-ui, sans-serif\">Sans</option><option value=\"'JetBrains Mono', monospace\">Mono</option></select>")
+    out.push_str("<button id=\"btn-dec\">A-</button><button id=\"btn-inc\">A+</button>")
+    out.push_str("<button id=\"btn-hl\">Highlight</button>")
+    out.push_str("<button id=\"btn-ul\">Underline</button>")
+    out.push_str("<button id=\"btn-sq\">Squiggle</button>")
+    out.push_str("<button id=\"btn-tts\">TTS</button>")
+    out.push_str("<button id=\"btn-exp\">Notes JSON</button>")
+    out.push_str("</div>\n")
+    out.push_str("<div id=\"toc-panel\"></div>\n")
+    out.push_str("<div id=\"stage\"><svg id=\"overlayer\"></svg><div id=\"content\"></div></div>\n")
+    out.push_str("<div id=\"fn-modal\"><div style=\"display:flex;justify-content:space-between;margin-bottom:6px\"><strong>Footnote</strong><button id=\"fn-close\">x</button></div><div id=\"fn-body\"></div></div>\n")
+    out.push_str("<div id=\"foot\"><div><button id=\"btn-prev\">Prev</button> <button id=\"btn-next\">Next</button></div><span id=\"status\">Ready</span><span id=\"cfi-out\" style=\"font-family:monospace\"></span></div>\n")
+    out.push_str("<script>\n")
+    out.push_str("const CHAPTERS = $chapters_json;\n")
+    out.push_str("const INIT = $init_json;\n")
+    out.push_str("const STORE_KEY = 'caliblood_ann_' + location.pathname;\n")
+    out.push_str("let idx = 0, anns = JSON.parse(localStorage.getItem(STORE_KEY) || '[]'), speaking = false;\n")
+    out.push_str("const el = document.getElementById('content'), svg = document.getElementById('overlayer'), toc = document.getElementById('toc-panel');\n")
+    out.push_str("function applyOpts(){\n")
+    out.push_str("  document.documentElement.dataset.theme = INIT.theme;\n")
+    out.push_str("  document.documentElement.style.setProperty('--font', INIT.font);\n")
+    out.push_str("  document.documentElement.style.setProperty('--size', INIT.size + 'px');\n")
+    out.push_str("  document.documentElement.style.setProperty('--lh', INIT.lh);\n")
+    out.push_str("  document.documentElement.style.setProperty('--margin', INIT.margin + 'px');\n")
+    out.push_str("  document.documentElement.style.setProperty('--wm', INIT.wm);\n")
+    out.push_str("  el.dir = INIT.dir;\n")
+    out.push_str("  el.className = INIT.layout;\n")
+    out.push_str("}\n")
+    out.push_str("function nodePath(node){\n")
+    out.push_str("  const parts = []; let cur = node;\n")
+    out.push_str("  while (cur && cur !== el) {\n")
+    out.push_str("    const parent = cur.parentNode; if (!parent) break;\n")
+    out.push_str("    const i = Array.prototype.indexOf.call(parent.childNodes, cur) + 1;\n")
+    out.push_str("    parts.unshift(cur.nodeType === 1 ? (i * 2) : (i * 2 - 1));\n")
+    out.push_str("    cur = parent;\n")
+    out.push_str("  }\n  return '/' + parts.join('/');\n}\n")
+    out.push_str("function rangeToCfi(range){\n")
+    out.push_str("  const spine = (idx + 1) * 2;\n")
+    out.push_str(r#"  return 'epubcfi(/6/' + spine + '!' + nodePath(range.startContainer) + ':' + range.startOffset + ',' + nodePath(range.endContainer) + ':' + range.endOffset + ')';"#)
+    out.push_str("\n}\n")
+    out.push_str("function drawOverlay(){\n")
+    out.push_str("  svg.innerHTML = '';\n")
+    out.push_str("  const host = el.getBoundingClientRect();\n")
+    out.push_str("  anns.filter(a => a.chapter === idx && a.rects).forEach(a => {\n")
+    out.push_str("    a.rects.forEach(r => {\n")
+    out.push_str("      const ns = 'http://www.w3.org/2000/svg';\n")
+    out.push_str("      if (a.style === 'highlight') {\n")
+    out.push_str("        const rc = document.createElementNS(ns, 'rect');\n")
+    out.push_str("        rc.setAttribute('x', r.left); rc.setAttribute('y', r.top); rc.setAttribute('width', r.width); rc.setAttribute('height', r.height);\n")
+    out.push_str("        rc.setAttribute('fill', a.color || 'rgba(255,215,0,.35)'); svg.appendChild(rc);\n")
+    out.push_str("      } else if (a.style === 'underline') {\n")
+    out.push_str("        const ln = document.createElementNS(ns, 'line');\n")
+    out.push_str("        ln.setAttribute('x1', r.left); ln.setAttribute('x2', r.left + r.width); ln.setAttribute('y1', r.top + r.height); ln.setAttribute('y2', r.top + r.height);\n")
+    out.push_str("        ln.setAttribute('stroke', a.color || '#c41224'); ln.setAttribute('stroke-width', '2'); svg.appendChild(ln);\n")
+    out.push_str("      } else {\n")
+    out.push_str("        const p = document.createElementNS(ns, 'path');\n")
+    out.push_str("        let d = 'M ' + r.left + ' ' + (r.top + r.height); for (let x = r.left; x < r.left + r.width; x += 6) d += ' q 3 -3 6 0';\n")
+    out.push_str("        p.setAttribute('d', d); p.setAttribute('fill', 'none'); p.setAttribute('stroke', a.color || '#2563eb'); p.setAttribute('stroke-width', '1.5'); svg.appendChild(p);\n")
+    out.push_str("      }\n    });\n  });\n}\n")
+    out.push_str("function addAnnotation(style, color){\n")
+    out.push_str("  const sel = window.getSelection(); if (!sel || sel.isCollapsed) return;\n")
+    out.push_str("  const range = sel.getRangeAt(0); const host = el.getBoundingClientRect();\n")
+    out.push_str("  const rects = Array.from(range.getClientRects()).map(r => ({left: r.left - host.left, top: r.top - host.top, width: r.width, height: r.height}));\n")
+    out.push_str("  const cfi = rangeToCfi(range);\n")
+    out.push_str("  anns.push({chapter: idx, cfi, text: sel.toString(), style, color, rects});\n")
+    out.push_str("  localStorage.setItem(STORE_KEY, JSON.stringify(anns));\n")
+    out.push_str("  document.getElementById('cfi-out').textContent = cfi;\n")
+    out.push_str("  drawOverlay(); sel.removeAllRanges();\n}\n")
+    out.push_str("function bindFootnotes(){\n")
+    out.push_str("  el.querySelectorAll('a[href^=\"#\"]').forEach(a => {\n")
+    out.push_str("    a.onclick = ev => {\n")
+    out.push_str("      const id = a.getAttribute('href').slice(1); const target = el.querySelector('[id=\"' + id + '\"]');\n")
+    out.push_str("      if (target) { ev.preventDefault(); document.getElementById('fn-body').innerHTML = target.innerHTML; document.getElementById('fn-modal').style.display = 'block'; }\n")
+    out.push_str("    };\n  });\n}\n")
+    out.push_str("function show(n){\n")
+    out.push_str("  idx = Math.max(0, Math.min(CHAPTERS.length - 1, n));\n")
+    out.push_str("  const ch = CHAPTERS[idx]; if (!ch) return;\n")
+    out.push_str("  if (INIT.layout === 'spread' && ch.isImage && CHAPTERS[idx + 1] && CHAPTERS[idx + 1].isImage) {\n")
+    out.push_str("    el.innerHTML = ch.html + CHAPTERS[idx + 1].html;\n")
+    out.push_str("  } else { el.innerHTML = ch.html; }\n")
+    out.push_str("  el.scrollLeft = 0; el.scrollTop = 0; bindFootnotes(); drawOverlay();\n")
+    out.push_str("  document.getElementById('status').textContent = (idx + 1) + ' / ' + CHAPTERS.length + ' — ' + ch.title;\n")
+    out.push_str("  document.getElementById('cfi-out').textContent = 'epubcfi(/6/' + ((idx + 1) * 2) + '!/4/2/1:0)';\n}\n")
+    out.push_str("CHAPTERS.forEach((c, i) => { const b = document.createElement('button'); b.textContent = c.title; b.onclick = () => { show(i); toc.style.display = 'none'; }; toc.appendChild(b); });\n")
+    out.push_str("document.getElementById('btn-toc').onclick = () => toc.style.display = toc.style.display === 'block' ? 'none' : 'block';\n")
+    out.push_str("document.getElementById('fn-close').onclick = () => document.getElementById('fn-modal').style.display = 'none';\n")
+    out.push_str("document.getElementById('sel-theme').value = INIT.theme; document.getElementById('sel-theme').onchange = e => { INIT.theme = e.target.value; applyOpts(); };\n")
+    out.push_str("document.getElementById('sel-layout').value = INIT.layout; document.getElementById('sel-layout').onchange = e => { INIT.layout = e.target.value; applyOpts(); show(idx); };\n")
+    out.push_str("document.getElementById('sel-dir').onchange = e => { const v = e.target.value; INIT.dir = v === 'rtl' ? 'rtl' : 'ltr'; INIT.wm = v === 'vertical-rl' ? 'vertical-rl' : 'horizontal-tb'; applyOpts(); };\n")
+    out.push_str("document.getElementById('sel-font').onchange = e => { INIT.font = e.target.value; applyOpts(); };\n")
+    out.push_str("document.getElementById('btn-dec').onclick = () => { INIT.size = Math.max(12, INIT.size - 2); applyOpts(); drawOverlay(); };\n")
+    out.push_str("document.getElementById('btn-inc').onclick = () => { INIT.size = Math.min(36, INIT.size + 2); applyOpts(); drawOverlay(); };\n")
+    out.push_str("document.getElementById('btn-hl').onclick = () => addAnnotation('highlight', 'rgba(255,215,0,.38)');\n")
+    out.push_str("document.getElementById('btn-ul').onclick = () => addAnnotation('underline', '#c41224');\n")
+    out.push_str("document.getElementById('btn-sq').onclick = () => addAnnotation('squiggle', '#2563eb');\n")
+    out.push_str("document.getElementById('btn-exp').onclick = () => { const b = new Blob([JSON.stringify(anns, null, 2)], {type:'application/json'}); const u = URL.createObjectURL(b); const a = document.createElement('a'); a.href = u; a.download = 'annotations.json'; a.click(); };\n")
+    out.push_str("document.getElementById('btn-tts').onclick = () => {\n")
+    out.push_str("  if (speaking) { speechSynthesis.cancel(); speaking = false; return; }\n")
+    out.push_str("  const u = new SpeechSynthesisUtterance(el.innerText); speaking = true; u.onend = () => speaking = false; speechSynthesis.speak(u);\n};\n")
+    out.push_str("document.getElementById('btn-prev').onclick = () => { if (INIT.layout === 'paginated' && el.scrollLeft > 0) el.scrollLeft -= el.clientWidth * 0.85; else show(idx - (INIT.layout === 'spread' ? 2 : 1)); };\n")
+    out.push_str("document.getElementById('btn-next').onclick = () => { if (INIT.layout === 'paginated' && el.scrollLeft + el.clientWidth < el.scrollWidth - 20) el.scrollLeft += el.clientWidth * 0.85; else show(idx + (INIT.layout === 'spread' ? 2 : 1)); };\n")
+    out.push_str("document.addEventListener('keydown', e => { if (e.key === 'ArrowRight') document.getElementById('btn-next').click(); if (e.key === 'ArrowLeft') document.getElementById('btn-prev').click(); });\n")
+    out.push_str("applyOpts(); show(0);\n")
+    out.push_str("</script></body></html>\n")
+    try { out.to_str()? } catch { _ => "" }
+}
+
+pub fn render_pdf_html(title: str, pdf_src: str, opts: RenderOptions) -> str {
+    let safe_title = caliblood.xml.escape_xml(title)
+    let out = std.bytes.Bytes.new()
+    out.push_str("<!doctype html><html><head><meta charset=\"utf-8\"><title>$safe_title — caliblood PDF.js</title>\n")
+    out.push_str("<style>body{margin:0;background:#1c1c1e;color:#eee;font-family:system-ui}#bar{height:44px;background:#2a2a2e;display:flex;align-items:center;gap:8px;padding:0 12px}#wrap{display:flex;justify-content:center;padding:16px;overflow:auto;height:calc(100vh - 44px)}canvas{box-shadow:0 6px 24px rgba(0,0,0,.5);background:#fff}</style></head><body>\n")
+    out.push_str("<div id=\"bar\"><strong>$safe_title</strong><span style=\"flex:1\"></span><button id=\"prev\">Prev</button><span id=\"pg\">1</span><button id=\"next\">Next</button><button id=\"zout\">-</button><button id=\"zin\">+</button></div>\n")
+    out.push_str("<div id=\"wrap\"><canvas id=\"cv\"></canvas></div>\n")
+    out.push_str("<script type=\"module\">\n")
+    out.push_str("import * as pdfjsLib from ${caliblood.api.json_quote(opts.pdfjs_url)};\n")
+    out.push_str("const doc = await pdfjsLib.getDocument(${caliblood.api.json_quote(pdf_src)}).promise;\n")
+    out.push_str("let p = 1, scale = 1.4; const cv = document.getElementById('cv'), ctx = cv.getContext('2d');\n")
+    out.push_str("async function draw(){ const pg = await doc.getPage(p); const vp = pg.getViewport({scale}); cv.width = vp.width; cv.height = vp.height; await pg.render({canvasContext: ctx, viewport: vp}).promise; document.getElementById('pg').textContent = p + ' / ' + doc.numPages; }\n")
+    out.push_str("document.getElementById('prev').onclick = () => { if (p > 1) { p--; draw(); } };\n")
+    out.push_str("document.getElementById('next').onclick = () => { if (p < doc.numPages) { p++; draw(); } };\n")
+    out.push_str("document.getElementById('zout').onclick = () => { scale = Math.max(0.5, scale - 0.2); draw(); };\n")
+    out.push_str("document.getElementById('zin').onclick = () => { scale = Math.min(4.0, scale + 0.2); draw(); };\n")
+    out.push_str("draw();\n</script></body></html>\n")
+    try { out.to_str()? } catch { _ => "" }
+}
+
+test "generate_ssml escapes xml" {
+    let ssml = generate_ssml("A & B", "Hello <world>\n\nSecond paragraph.", "en-US", "105%")
+    assert(ssml.contains("<speak version=\"1.0\""))
+    assert(ssml.contains("A &amp; B"))
+    assert(ssml.contains("Hello &lt;world&gt;"))
+    assert(ssml.contains("Second paragraph."))
+}

@@ -2,6 +2,17 @@
 
 All notable changes to **`caliblood`** will be documented in this file.
 
+## [0.7.0] - 2026-12-27
+
+### Added
+- **Online metadata fetcher** (`fetch_meta.blood`, `main.blood`) — `caliblood fetch-meta` (aliases: `fetch-ebook-metadata`, `fetch_metadata`) with `fetch-ebook-metadata.exe` CLI parity (`-t/--title`, `-a/--authors`, `-i/--isbn`, `-I/--identifier`, `-o/--opf`, `--json`, `-c/--cover`, `-d/--timeout`, `-p/--allowed-plugin`, `-v/--verbose`). Queries **Google Books** and **Open Library** (ISBN Books + Search APIs) via OS `curl` with automatic fallback, field merging, and HTTPS cover download.
+- **Native FB2 reader** (`fb2.blood`, `main.blood`) — FictionBook 2 XML parser with metadata (title, authors, genres, publisher, year, ISBN, description), base64 cover image extraction, chapters, and `toc`/`render`/`tts` support.
+- **Direct CBZ comic reader** (`cbz.blood`, `main.blood`) — sorted comic page index, MIME detection, base64 data URI rendering, `toc --json`, and fixed-layout 2-page spread / single-page viewer support.
+- **Full EPUB range CFI engine** (`cfi.blood`, `main.blood`) — parser, builder, validator, JSON serializer, and comparator (`caliblood cfi <cfi> [--compare <other>] [--json]`) supporting step indices, assertion IDs, character offsets, and start/end ranges.
+- **Low-memory streaming ZIP reader** (`streaming.blood`, `main.blood`) — `caliblood stream-list` and `caliblood stream-entry` read only the EOCD tail, Central Directory, and the single requested entry via `std.sys.Fs.read_at` (`pread`) with CRC-32 verification, never unpacking entire archives into memory.
+- **Self-contained interactive HTML reader & TTS/SSML** (`reader_ux.blood`, `main.blood`) — `caliblood render <file> [-o reader.html]` generates a zero-dependency reader for EPUB, FB2, CBZ, KFX, AZW3/MOBI, and optional PDF.js (`.pdf`) featuring paginated multi-column layout, scroll/single/2-page spread modes, RTL & vertical CJK writing mode, live CSS font/margin/theme (Light/Sepia/Dark/Solarized) injection, DOM-range CFI generation, SVG highlight/underline/squiggle overlayer with `localStorage` persistence & JSON export, footnote popups, and Web Speech API TTS; `caliblood tts <file> <chapter> [--ssml]` exports W3C SSML speech markup.
+- **Tests** — expanded to **34/34 passing** (added unit tests for `fetch_meta`, `fb2`, `cbz`, `cfi`, and `generate_ssml`).
+
 ## [0.6.0] - 2026-12-26
 
 ### Added

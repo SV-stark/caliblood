@@ -1,0 +1,769 @@
+namespace caliblood.fetch_meta
+
+pub struct FetchOptions {
+    pub title: str
+    pub authors: str
+    pub isbn: str
+    pub identifiers: Vec<str>
+    pub timeout_s: u64
+    pub allowed_plugins: Vec<str>
+    pub cover_out: str
+    pub verbose: bool
+}
+
+pub struct FetchResult {
+    pub meta: caliblood.epub.Metadata
+    pub cover_url: str
+    pub source: str
+}
+
+pub struct FetchOutcome {
+    pub found: bool
+    pub meta: caliblood.epub.Metadata
+    pub cover_url: str
+    pub cover_saved: str
+    pub sources: Vec<str>
+    pub error: str
+}
+
+fn hex_upper(n: u8) -> u8 {
+    if n < 10 { 48 + n } else { 55 + n }
+}
+
+pub fn url_encode(s: str) -> str {
+    let raw = std.bytes.of_str(s)
+    let out = std.bytes.Bytes.with_capacity(raw.len() * 3)
+    let i: u64 = 0
+    while i < raw.len() {
+        let b = raw[i]
+        let is_unreserved = (b >= 65 && b <= 90)
+            || (b >= 97 && b <= 122)
+            || (b >= 48 && b <= 57)
+            || b == 45 || b == 95 || b == 46 || b == 126
+        if is_unreserved {
+            out.push_byte(b)
+        } else if b == 32 {
+            out.push_byte(37)
+            out.push_byte(50)
+            out.push_byte(48)
+        } else {
+            out.push_byte(37)
+            out.push_byte(hex_upper((b >> 4) & 15))
+            out.push_byte(hex_upper(b & 15))
+        }
+        i = i + 1
+    }
+    try { out.to_str()? } catch { _ => s.clone() }
+}
+
+pub fn normalize_isbn(s: str) -> str {
+    let raw = std.bytes.of_str(s.trim())
+    let out = std.bytes.Bytes.with_capacity(raw.len())
+    let i: u64 = 0
+    while i < raw.len() {
+        let b = raw[i]
+        if (b >= 48 && b <= 57) || b == 88 || b == 120 {
+            if b == 120 { out.push_byte(88) } else { out.push_byte(b) }
+        }
+        i = i + 1
+    }
+    try { out.to_str()? } catch { _ => s.trim() }
+}
+
+pub fn ascii_lower(s: str) -> str {
+    let raw = std.bytes.of_str(s)
+    let out = std.bytes.Bytes.with_capacity(raw.len())
+    let i: u64 = 0
+    while i < raw.len() {
+        let b = raw[i]
+        if b >= 65 && b <= 90 {
+            out.push_byte(b + 32)
+        } else {
+            out.push_byte(b)
+        }
+        i = i + 1
+    }
+    try { out.to_str()? } catch { _ => s.clone() }
+}
+
+pub fn strip_html(s: str) -> str {
+    let raw = std.bytes.of_str(s)
+    let out = std.bytes.Bytes.with_capacity(raw.len())
+    let in_tag = false
+    let i: u64 = 0
+    while i < raw.len() {
+        let b = raw[i]
+        if b == 60 {
+            in_tag = true
+        } else if b == 62 {
+            in_tag = false
+            out.push_byte(32)
+        } else if !in_tag {
+            out.push_byte(b)
+        }
+        i = i + 1
+    }
+    let text = try { out.to_str()? } catch { _ => s.clone() }
+    let decoded = caliblood.xml.decode_entities(text)
+    decoded.replace("  ", " ").trim()
+}
+
+fn json_get_cloned(v: std.json.Value, key: str) -> Option<std.json.Value> {
+    match v {
+        std.json.Value.Object { keys, values } => {
+            let i: u64 = 0
+            while i < keys.len() {
+                if keys[i] == key {
+                    return Option.Some(values[i].clone())
+                }
+                i = i + 1
+            }
+            Option.None
+        }
+        _ => Option.None,
+    }
+}
+
+fn json_as_str(v: std.json.Value) -> Option<str> {
+    match v {
+        std.json.Value.Str { value } => Option.Some(value.clone()),
+        std.json.Value.Number { value } => Option.Some(value.text.clone()),
+        _ => Option.None,
+    }
+}
+
+fn json_field_str(v: std.json.Value, key: str) -> str {
+    match json_get_cloned(v, key) {
+        Option.Some(inner) => match json_as_str(inner) {
+            Option.Some(s) => s,
+            Option.None => "",
+        },
+        Option.None => "",
+    }
+}
+
+fn json_field_str_list(v: std.json.Value, key: str, max_items: u64) -> Vec<str> {
+    let out = Vec.new<str>()
+    match json_get_cloned(v, key) {
+        Option.Some(inner) => match inner {
+            std.json.Value.List { items } => {
+                let i: u64 = 0
+                while i < items.len() && (max_items == 0 || out.len() < max_items) {
+                    match json_as_str(items[i].clone()) {
+                        Option.Some(s) => {
+                            let t = s.trim()
+                            if !t.is_empty() { out.push(t) }
+                        }
+                        Option.None => {}
+                    }
+                    i = i + 1
+                }
+            }
+            _ => {}
+        },
+        Option.None => {}
+    }
+    out
+}
+
+fn json_first_elem(v: std.json.Value, key: str) -> Option<std.json.Value> {
+    match json_get_cloned(v, key) {
+        Option.Some(inner) => match inner {
+            std.json.Value.List { items } => {
+                if items.len() > 0 {
+                    Option.Some(items[0].clone())
+                } else {
+                    Option.None
+                }
+            }
+            _ => Option.None,
+        },
+        Option.None => Option.None,
+    }
+}
+
+fn upgrade_cover_url(u: str) -> str {
+    let s = u.trim()
+    if s.starts_with("http://") {
+        s = "https://${s[7..s.len()]}"
+    }
+    s = s.replace("&edge=curl", "")
+    s
+}
+
+fn add_ident_unique(mut m: caliblood.epub.Metadata, key: str, val: str) {
+    let v = val.trim()
+    if v.is_empty() { return () }
+    let entry = "$key:$v"
+    let i: u64 = 0
+    while i < m.identifiers.len() {
+        if m.identifiers[i] == entry { return () }
+        i = i + 1
+    }
+    m.identifiers.push(entry)
+}
+
+fn rating_to_calibre_str(raw: str) -> str {
+    let r: f64 = try { std.num.parse_f64(raw.trim())? } catch { _ => -1.0 }
+    if r < 0.0 { return "" }
+    // Google Books / Open Library use 0..5 stars; Calibre uses 0..10
+    let scaled = r * 2.0
+    if scaled > 10.0 { scaled = 10.0 }
+    let rounded = (scaled + 0.5).to_u64()
+    std.text.show(rounded)
+}
+
+pub fn parse_google_books(json_text: str) -> Option<FetchResult> {
+    let root: std.json.Value = try { std.json.decode<std.json.Value>(json_text)? } catch { _ => { return Option.None } }
+    let item = match json_first_elem(root, "items") {
+        Option.Some(x) => x,
+        Option.None => { return Option.None },
+    }
+    let vol = match json_get_cloned(item.clone(), "volumeInfo") {
+        Option.Some(x) => x,
+        Option.None => { return Option.None },
+    }
+    let m = caliblood.epub.Metadata.empty()
+    let title = json_field_str(vol.clone(), "title").trim()
+    let subtitle = json_field_str(vol.clone(), "subtitle").trim()
+    if !title.is_empty() && !subtitle.is_empty() {
+        m.title = "$title: $subtitle"
+    } else {
+        m.title = title
+    }
+    m.creators = json_field_str_list(vol.clone(), "authors", 20)
+    m.publisher = json_field_str(vol.clone(), "publisher").trim()
+    m.pubdate = json_field_str(vol.clone(), "publishedDate").trim()
+    m.language = json_field_str(vol.clone(), "language").trim()
+    let desc = json_field_str(vol.clone(), "description")
+    if !desc.is_empty() {
+        m.description = strip_html(desc)
+    }
+    m.subjects = json_field_str_list(vol.clone(), "categories", 10)
+    let avg = json_field_str(vol.clone(), "averageRating")
+    if !avg.is_empty() {
+        m.rating = rating_to_calibre_str(avg)
+    }
+
+    let gid = json_field_str(item, "id").trim()
+    if !gid.is_empty() {
+        add_ident_unique(mut m, "google", gid)
+    }
+
+    match json_get_cloned(vol.clone(), "industryIdentifiers") {
+        Option.Some(ii) => match ii {
+            std.json.Value.List { items } => {
+                let i: u64 = 0
+                while i < items.len() {
+                    let t = json_field_str(items[i].clone(), "type")
+                    let idv = normalize_isbn(json_field_str(items[i].clone(), "identifier"))
+                    if t == "ISBN_13" && !idv.is_empty() {
+                        m.isbn = idv.clone()
+                        add_ident_unique(mut m, "isbn", idv)
+                    } else if t == "ISBN_10" && !idv.is_empty() {
+                        if m.isbn.is_empty() { m.isbn = idv.clone() }
+                        add_ident_unique(mut m, "isbn", idv)
+                    }
+                    i = i + 1
+                }
+            }
+            _ => {}
+        },
+        Option.None => {}
+    }
+    if !m.isbn.is_empty() {
+        m.identifier = m.isbn.clone()
+    }
+
+    let cover_url = ""
+    match json_get_cloned(vol, "imageLinks") {
+        Option.Some(il) => {
+            let thumb = json_field_str(il.clone(), "thumbnail")
+            if !thumb.is_empty() {
+                cover_url = upgrade_cover_url(thumb)
+            } else {
+                let small = json_field_str(il, "smallThumbnail")
+                if !small.is_empty() {
+                    cover_url = upgrade_cover_url(small)
+                }
+            }
+        }
+        Option.None => {}
+    }
+
+    if m.title.is_empty() && m.creators.len() == 0 {
+        return Option.None
+    }
+    Option.Some(FetchResult { meta: m, cover_url: cover_url, source: "Google" })
+}
+
+pub fn parse_open_library_search(json_text: str) -> Option<FetchResult> {
+    let root: std.json.Value = try { std.json.decode<std.json.Value>(json_text)? } catch { _ => { return Option.None } }
+    let doc = match json_first_elem(root, "docs") {
+        Option.Some(x) => x,
+        Option.None => { return Option.None },
+    }
+    let m = caliblood.epub.Metadata.empty()
+    m.title = json_field_str(doc.clone(), "title").trim()
+    m.creators = json_field_str_list(doc.clone(), "author_name", 20)
+    let pubs = json_field_str_list(doc.clone(), "publisher", 1)
+    if pubs.len() > 0 { m.publisher = pubs[0].clone() }
+    let yr = json_field_str(doc.clone(), "first_publish_year").trim()
+    if !yr.is_empty() { m.pubdate = yr }
+    let langs = json_field_str_list(doc.clone(), "language", 1)
+    if langs.len() > 0 { m.language = langs[0].clone() }
+    m.subjects = json_field_str_list(doc.clone(), "subject", 10)
+    let isbns = json_field_str_list(doc.clone(), "isbn", 5)
+    let i: u64 = 0
+    while i < isbns.len() {
+        let norm = normalize_isbn(isbns[i])
+        if norm.len() == 13 && m.isbn.is_empty() {
+            m.isbn = norm.clone()
+        }
+        if !norm.is_empty() {
+            add_ident_unique(mut m, "isbn", norm)
+        }
+        i = i + 1
+    }
+    if m.isbn.is_empty() && isbns.len() > 0 {
+        m.isbn = normalize_isbn(isbns[0])
+    }
+    if !m.isbn.is_empty() { m.identifier = m.isbn.clone() }
+
+    let key = json_field_str(doc.clone(), "key").trim()
+    if key.starts_with("/works/") && key.len() > 7 {
+        add_ident_unique(mut m, "olid", key[7..key.len()].clone())
+    }
+    let avg = json_field_str(doc.clone(), "ratings_average")
+    if !avg.is_empty() {
+        m.rating = rating_to_calibre_str(avg)
+    }
+
+    let cover_url = ""
+    let cover_i = json_field_str(doc, "cover_i").trim()
+    if !cover_i.is_empty() {
+        cover_url = "https://covers.openlibrary.org/b/id/$cover_i-L.jpg"
+    }
+
+    if m.title.is_empty() && m.creators.len() == 0 {
+        return Option.None
+    }
+    Option.Some(FetchResult { meta: m, cover_url: cover_url, source: "Open Library" })
+}
+
+pub fn parse_open_library_isbn(json_text: str, isbn: str) -> Option<FetchResult> {
+    let root: std.json.Value = try { std.json.decode<std.json.Value>(json_text)? } catch { _ => { return Option.None } }
+    let bibkey = "ISBN:$isbn"
+    let rec = match json_get_cloned(root, bibkey) {
+        Option.Some(x) => x,
+        Option.None => { return Option.None },
+    }
+    let m = caliblood.epub.Metadata.empty()
+    let title = json_field_str(rec.clone(), "title").trim()
+    let subtitle = json_field_str(rec.clone(), "subtitle").trim()
+    if !title.is_empty() && !subtitle.is_empty() {
+        m.title = "$title: $subtitle"
+    } else {
+        m.title = title
+    }
+    match json_get_cloned(rec.clone(), "authors") {
+        Option.Some(a) => match a {
+            std.json.Value.List { items } => {
+                let i: u64 = 0
+                while i < items.len() && i < 20 {
+                    let name = json_field_str(items[i].clone(), "name").trim()
+                    if !name.is_empty() { m.creators.push(name) }
+                    i = i + 1
+                }
+            }
+            _ => {}
+        },
+        Option.None => {}
+    }
+    match json_get_cloned(rec.clone(), "publishers") {
+        Option.Some(p) => match p {
+            std.json.Value.List { items } => {
+                if items.len() > 0 {
+                    m.publisher = json_field_str(items[0].clone(), "name").trim()
+                }
+            }
+            _ => {}
+        },
+        Option.None => {}
+    }
+    m.pubdate = json_field_str(rec.clone(), "publish_date").trim()
+    match json_get_cloned(rec.clone(), "subjects") {
+        Option.Some(s) => match s {
+            std.json.Value.List { items } => {
+                let i: u64 = 0
+                while i < items.len() && i < 10 {
+                    let name = json_field_str(items[i].clone(), "name").trim()
+                    if !name.is_empty() { m.subjects.push(name) }
+                    i = i + 1
+                }
+            }
+            _ => {}
+        },
+        Option.None => {}
+    }
+    m.isbn = isbn.clone()
+    m.identifier = isbn.clone()
+    add_ident_unique(mut m, "isbn", isbn)
+
+    let cover_url = ""
+    match json_get_cloned(rec, "cover") {
+        Option.Some(cov) => {
+            let lg = json_field_str(cov.clone(), "large")
+            if !lg.is_empty() {
+                cover_url = lg
+            } else {
+                let md = json_field_str(cov, "medium")
+                if !md.is_empty() { cover_url = md }
+            }
+        }
+        Option.None => {}
+    }
+
+    if m.title.is_empty() && m.creators.len() == 0 {
+        return Option.None
+    }
+    Option.Some(FetchResult { meta: m, cover_url: cover_url, source: "Open Library" })
+}
+
+pub fn merge_meta(mut primary: caliblood.epub.Metadata, secondary: caliblood.epub.Metadata) {
+    if primary.title.is_empty() && !secondary.title.is_empty() { primary.title = secondary.title.clone() }
+    if primary.creators.len() == 0 && secondary.creators.len() > 0 { primary.creators = secondary.creators.clone() }
+    if primary.publisher.is_empty() && !secondary.publisher.is_empty() { primary.publisher = secondary.publisher.clone() }
+    if primary.pubdate.is_empty() && !secondary.pubdate.is_empty() { primary.pubdate = secondary.pubdate.clone() }
+    if primary.language.is_empty() && !secondary.language.is_empty() { primary.language = secondary.language.clone() }
+    if primary.description.is_empty() && !secondary.description.is_empty() { primary.description = secondary.description.clone() }
+    if primary.isbn.is_empty() && !secondary.isbn.is_empty() { primary.isbn = secondary.isbn.clone() }
+    if primary.identifier.is_empty() && !secondary.identifier.is_empty() { primary.identifier = secondary.identifier.clone() }
+    if primary.rating.is_empty() && !secondary.rating.is_empty() { primary.rating = secondary.rating.clone() }
+    if primary.subjects.len() == 0 && secondary.subjects.len() > 0 { primary.subjects = secondary.subjects.clone() }
+    let i: u64 = 0
+    while i < secondary.identifiers.len() {
+        let cand = secondary.identifiers[i]
+        let found = false
+        let j: u64 = 0
+        while j < primary.identifiers.len() {
+            if primary.identifiers[j] == cand { found = true }
+            j = j + 1
+        }
+        if !found { primary.identifiers.push(cand.clone()) }
+        i = i + 1
+    }
+}
+
+fn plugin_allowed(allowed: Vec<str>, name: str) -> bool {
+    if allowed.len() == 0 { return true }
+    let target = ascii_lower(name)
+    let i: u64 = 0
+    while i < allowed.len() {
+        let p = ascii_lower(allowed[i].trim())
+        if p == target || (target == "openlibrary" && (p == "open library" || p == "open_library" || p == "ol")) || (target == "google" && (p == "google books" || p == "google_books")) {
+            return true
+        }
+        i = i + 1
+    }
+    false
+}
+
+fn effective_isbn(opts: FetchOptions) -> str {
+    if !opts.isbn.trim().is_empty() {
+        return normalize_isbn(opts.isbn)
+    }
+    let i: u64 = 0
+    while i < opts.identifiers.len() {
+        let entry = opts.identifiers[i].trim()
+        let low = ascii_lower(entry)
+        if low.starts_with("isbn:") && entry.len() > 5 {
+            return normalize_isbn(entry[5..entry.len()].clone())
+        }
+        i = i + 1
+    }
+    ""
+}
+
+fn build_google_url(opts: FetchOptions, isbn: str) -> str {
+    let q = ""
+    if !isbn.is_empty() {
+        q = "isbn:$isbn"
+    } else {
+        if !opts.title.trim().is_empty() {
+            q = "intitle:${opts.title.trim()}"
+        }
+        if !opts.authors.trim().is_empty() {
+            let part = "inauthor:${opts.authors.trim()}"
+            if q.is_empty() { q = part } else { q = "$q+$part" }
+        }
+    }
+    if q.is_empty() { return "" }
+    "https://www.googleapis.com/books/v1/volumes?q=${url_encode(q)}&maxResults=1"
+}
+
+fn build_open_library_url(opts: FetchOptions, isbn: str) -> (str, bool) {
+    if !isbn.is_empty() {
+        return ("https://openlibrary.org/api/books?bibkeys=ISBN:${url_encode(isbn)}&format=json&jscmd=data", true)
+    }
+    let parts = Vec.new<str>()
+    if !opts.title.trim().is_empty() {
+        parts.push("title=${url_encode(opts.title.trim())}")
+    }
+    if !opts.authors.trim().is_empty() {
+        parts.push("author=${url_encode(opts.authors.trim())}")
+    }
+    if parts.len() == 0 { return ("", false) }
+    ("https://openlibrary.org/search.json?${std.text.join(parts, "&")}&limit=1", false)
+}
+
+fn fetch_url_text(url: str, timeout_s: u64, verbose: bool) -> Result<str, str> needs { std.sys.Process, std.sys.Stdio } {
+    if verbose {
+        std.sys.Stdio.eprintln("[fetch-meta] GET $url")
+    }
+    let args = Vec.new<str>()
+    args.push("-sS")
+    args.push("-L")
+    args.push("--fail")
+    args.push("--max-time")
+    args.push(std.text.show(timeout_s))
+    args.push("-A")
+    args.push("caliblood/0.7.0")
+    args.push(url.clone())
+    let cmd = std.sys.Command {
+        program: "curl",
+        args: args,
+        cwd: "",
+        env: Option.None,
+        stdout: std.sys.Stream.Capture,
+        stderr: std.sys.Stream.Capture,
+        timeout_ns: (timeout_s + 5) * 1000000000,
+        raw_win_args: Option.None,
+    }
+    let out = try { std.sys.Process.run_status(cmd)? } catch { e => { return Result.Err("curl failed: ${std.text.show(e)}") } }
+    if out.timed_out {
+        return Result.Err("request timed out after ${timeout_s}s")
+    }
+    match out.status {
+        std.sys.Exit.Code { code } => {
+            if code != 0 {
+                return Result.Err("HTTP error (curl exit $code): ${out.stderr.trim()}")
+            }
+        }
+        _ => {
+            return Result.Err("curl terminated abnormally")
+        }
+    }
+    Result.Ok(out.stdout)
+}
+
+fn fetch_url_to_file(url: str, dest: str, timeout_s: u64, verbose: bool) -> bool needs { std.sys.Process, std.sys.Stdio } {
+    if verbose {
+        std.sys.Stdio.eprintln("[fetch-meta] Downloading cover -> $dest ($url)")
+    }
+    let args = Vec.new<str>()
+    args.push("-sS")
+    args.push("-L")
+    args.push("--fail")
+    args.push("--max-time")
+    args.push(std.text.show(timeout_s))
+    args.push("-A")
+    args.push("caliblood/0.7.0")
+    args.push("-o")
+    args.push(dest.clone())
+    args.push(url.clone())
+    let cmd = std.sys.Command {
+        program: "curl",
+        args: args,
+        cwd: "",
+        env: Option.None,
+        stdout: std.sys.Stream.Capture,
+        stderr: std.sys.Stream.Capture,
+        timeout_ns: (timeout_s + 5) * 1000000000,
+        raw_win_args: Option.None,
+    }
+    let out = try { std.sys.Process.run_status(cmd)? } catch { _ => { return false } }
+    if out.timed_out { return false }
+    match out.status {
+        std.sys.Exit.Code { code } => code == 0,
+        _ => false,
+    }
+}
+
+pub fn fetch_metadata(opts: FetchOptions) -> FetchOutcome needs { std.sys.Process, std.sys.Stdio } {
+    let isbn = effective_isbn(opts)
+    let timeout_s = if opts.timeout_s == 0 { 30u64 } else { opts.timeout_s }
+    let merged = caliblood.epub.Metadata.empty()
+    let cover_url = ""
+    let sources = Vec.new<str>()
+    let found = false
+    let last_err = ""
+
+    if plugin_allowed(opts.allowed_plugins, "google") {
+        let gurl = build_google_url(opts, isbn)
+        if !gurl.is_empty() {
+            match fetch_url_text(gurl, timeout_s, opts.verbose) {
+                Result.Ok(body) => {
+                    match parse_google_books(body) {
+                        Option.Some(res) => {
+                            if !found {
+                                merged = res.meta
+                                found = true
+                            } else {
+                                merge_meta(mut merged, res.meta)
+                            }
+                            if cover_url.is_empty() && !res.cover_url.is_empty() {
+                                cover_url = res.cover_url
+                            }
+                            sources.push(res.source)
+                        }
+                        Option.None => {
+                            if opts.verbose { std.sys.Stdio.eprintln("[fetch-meta] Google: no matching results") }
+                        }
+                    }
+                }
+                Result.Err(msg) => {
+                    last_err = msg.clone()
+                    if opts.verbose { std.sys.Stdio.eprintln("[fetch-meta] Google error: $msg") }
+                }
+            }
+        }
+    }
+
+    if plugin_allowed(opts.allowed_plugins, "openlibrary") {
+        let (ourl, is_isbn_api) = build_open_library_url(opts, isbn)
+        if !ourl.is_empty() {
+            match fetch_url_text(ourl, timeout_s, opts.verbose) {
+                Result.Ok(body) => {
+                    let parsed = if is_isbn_api {
+                        parse_open_library_isbn(body, isbn)
+                    } else {
+                        parse_open_library_search(body)
+                    }
+                    match parsed {
+                        Option.Some(res) => {
+                            if !found {
+                                merged = res.meta
+                                found = true
+                            } else {
+                                merge_meta(mut merged, res.meta)
+                            }
+                            if cover_url.is_empty() && !res.cover_url.is_empty() {
+                                cover_url = res.cover_url
+                            }
+                            sources.push(res.source)
+                        }
+                        Option.None => {
+                            if opts.verbose { std.sys.Stdio.eprintln("[fetch-meta] Open Library: no matching results") }
+                        }
+                    }
+                }
+                Result.Err(msg) => {
+                    last_err = msg.clone()
+                    if opts.verbose { std.sys.Stdio.eprintln("[fetch-meta] Open Library error: $msg") }
+                }
+            }
+        }
+    }
+
+    let cover_saved = ""
+    if found && !opts.cover_out.is_empty() && !cover_url.is_empty() {
+        if fetch_url_to_file(cover_url, opts.cover_out, timeout_s, opts.verbose) {
+            cover_saved = opts.cover_out.clone()
+        } else if opts.verbose {
+            std.sys.Stdio.eprintln("[fetch-meta] Failed to download cover from $cover_url")
+        }
+    }
+
+    FetchOutcome {
+        found: found,
+        meta: merged,
+        cover_url: cover_url,
+        cover_saved: cover_saved,
+        sources: sources,
+        error: if found { "" } else { last_err },
+    }
+}
+
+pub fn format_fetch_text(outcome: FetchOutcome) -> str {
+    let m = outcome.meta
+    let out = std.bytes.Bytes.new()
+    if !m.title.is_empty() { out.push_str("Title               : ${m.title}\n") }
+    if m.creators.len() > 0 { out.push_str("Author(s)           : ${std.text.join(m.creators, " & ")}\n") }
+    if !m.publisher.is_empty() { out.push_str("Publisher           : ${m.publisher}\n") }
+    if !m.pubdate.is_empty() { out.push_str("Published           : ${m.pubdate}\n") }
+    if !m.language.is_empty() { out.push_str("Languages           : ${m.language}\n") }
+    if m.subjects.len() > 0 { out.push_str("Tags                : ${std.text.join(m.subjects, ", ")}\n") }
+    if !m.isbn.is_empty() { out.push_str("ISBN                : ${m.isbn}\n") }
+    if m.identifiers.len() > 0 { out.push_str("Identifiers         : ${std.text.join(m.identifiers, ", ")}\n") }
+    if !m.rating.is_empty() { out.push_str("Rating              : ${m.rating}\n") }
+    if !m.description.is_empty() { out.push_str("Comments            : ${m.description}\n") }
+    if outcome.sources.len() > 0 { out.push_str("Source(s)           : ${std.text.join(outcome.sources, ", ")}\n") }
+    if !outcome.cover_saved.is_empty() {
+        out.push_str("Cover saved         : ${outcome.cover_saved}\n")
+    } else if !outcome.cover_url.is_empty() {
+        out.push_str("Cover URL           : ${outcome.cover_url}\n")
+    }
+    try { out.to_str()? } catch { _ => "" }
+}
+
+pub fn format_fetch_json(outcome: FetchOutcome) -> str {
+    let m = outcome.meta
+    let out = std.bytes.Bytes.new()
+    out.push_str("{")
+    out.push_str("\"title\":${caliblood.api.json_quote(m.title)},")
+    out.push_str("\"authors\":${caliblood.api.json_str_array(m.creators)},")
+    out.push_str("\"publisher\":${caliblood.api.json_quote(m.publisher)},")
+    out.push_str("\"pubdate\":${caliblood.api.json_quote(m.pubdate)},")
+    out.push_str("\"language\":${caliblood.api.json_quote(m.language)},")
+    out.push_str("\"tags\":${caliblood.api.json_str_array(m.subjects)},")
+    out.push_str("\"isbn\":${caliblood.api.json_quote(m.isbn)},")
+    out.push_str("\"identifiers\":${caliblood.api.json_str_array(m.identifiers)},")
+    out.push_str("\"rating\":${caliblood.api.json_quote(m.rating)},")
+    out.push_str("\"comments\":${caliblood.api.json_quote(m.description)},")
+    out.push_str("\"sources\":${caliblood.api.json_str_array(outcome.sources)},")
+    out.push_str("\"cover_url\":${caliblood.api.json_quote(outcome.cover_url)},")
+    out.push_str("\"cover_saved\":${caliblood.api.json_quote(outcome.cover_saved)}")
+    out.push_str("}")
+    try { out.to_str()? } catch { _ => "{}" }
+}
+
+test "fetch_meta url_encode and normalize_isbn" {
+    assert(url_encode("Alice in Wonderland") == "Alice%20in%20Wonderland")
+    assert(normalize_isbn("978-0-14-143951-8") == "9780141439518")
+    assert(normalize_isbn("0-14-143951-x") == "014143951X")
+}
+
+test "fetch_meta parse_google_books" {
+    let sample = r#"{"items":[{"id":"abc123","volumeInfo":{"title":"Alice in Wonderland","subtitle":"Annotated","authors":["Lewis Carroll"],"publisher":"Macmillan","publishedDate":"1865","description":"<p>Down the rabbit hole.</p>","industryIdentifiers":[{"type":"ISBN_13","identifier":"9780141439518"}],"categories":["Fiction","Classics"],"language":"en","averageRating":4.5,"imageLinks":{"thumbnail":"http://books.google.com/cover.jpg&edge=curl"}}}]}"#
+    let res = parse_google_books(sample)
+    assert(res.is_some())
+    match res {
+        Option.Some(r) => {
+            assert(r.meta.title == "Alice in Wonderland: Annotated")
+            assert(r.meta.creators.len() == 1)
+            assert(r.meta.creators[0] == "Lewis Carroll")
+            assert(r.meta.isbn == "9780141439518")
+            assert(r.meta.rating == "9")
+            assert(r.meta.description == "Down the rabbit hole.")
+            assert(r.cover_url == "https://books.google.com/cover.jpg")
+        }
+        Option.None => assert(false),
+    }
+}
+
+test "fetch_meta parse_open_library_search" {
+    let sample = r#"{"docs":[{"key":"/works/OL12345W","title":"Dune","author_name":["Frank Herbert"],"publisher":["Chilton Books"],"first_publish_year":1965,"isbn":["9780441172719"],"language":["eng"],"subject":["Science fiction"],"cover_i":123456}]}"#
+    let res = parse_open_library_search(sample)
+    assert(res.is_some())
+    match res {
+        Option.Some(r) => {
+            assert(r.meta.title == "Dune")
+            assert(r.meta.creators[0] == "Frank Herbert")
+            assert(r.meta.pubdate == "1965")
+            assert(r.meta.isbn == "9780441172719")
+            assert(r.cover_url == "https://covers.openlibrary.org/b/id/123456-L.jpg")
+        }
+        Option.None => assert(false),
+    }
+}
