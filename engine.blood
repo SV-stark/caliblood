@@ -1,0 +1,322 @@
+namespace caliblood.engine
+
+pub enum Format {
+    Epub
+    Kfx
+    Azw3
+    Mobi
+    Fb2
+    Cbz
+}
+
+pub enum EngineError {
+    Io { msg: str }
+    Parse { msg: str }
+    Unsupported { msg: str }
+    OutOfRange { index: u64, count: u64 }
+}
+
+pub enum BookInner {
+    Epub { book: caliblood.epub.Epub }
+    Kfx { book: caliblood.kfx.KfxBook }
+    Mobi { book: caliblood.mobi.MobiBook }
+    Fb2 { book: caliblood.fb2.Fb2Book }
+    Cbz { book: caliblood.cbz.CbzBook }
+}
+
+pub struct Book {
+    pub format: Format
+    pub path: str
+    priv inner: BookInner
+}
+
+pub fn Format.name(f: Format) -> str {
+    match f {
+        Format.Epub => "epub",
+        Format.Kfx => "kfx",
+        Format.Azw3 => "azw3",
+        Format.Mobi => "mobi",
+        Format.Fb2 => "fb2",
+        Format.Cbz => "cbz",
+    }
+}
+
+pub fn detect_format(bytes: [u8], path_hint: str) -> Format {
+    let low = std.text.ascii_lower_str(path_hint)
+    if caliblood.kfx.is_kfx(bytes) || low.ends_with(".kfx") {
+        Format.Kfx
+    } else if caliblood.mobi.is_mobi_or_azw3(bytes) || low.ends_with(".azw3") || low.ends_with(".mobi") {
+        if low.ends_with(".azw3") { Format.Azw3 } else { Format.Mobi }
+    } else if low.ends_with(".fb2") {
+        Format.Fb2
+    } else if low.ends_with(".cbz") {
+        Format.Cbz
+    } else {
+        Format.Epub
+    }
+}
+
+pub fn Book.open_bytes(move raw: Vec<u8>, path_hint: str) -> Book fails { EngineError } {
+    let fmt = detect_format(raw.view_of(), path_hint)
+    match fmt {
+        Format.Kfx => {
+            let kb = try {
+                caliblood.kfx.KfxBook.open(raw.view_of())?
+            } catch {
+                _ => fail EngineError.Parse { msg: "failed to parse KFX: $path_hint" }
+            }
+            Book { format: Format.Kfx, path: path_hint.clone(), inner: BookInner.Kfx { book: kb } }
+        }
+        Format.Azw3 => {
+            let mb = try {
+                caliblood.mobi.MobiBook.open(raw.view_of())?
+            } catch {
+                _ => fail EngineError.Parse { msg: "failed to parse AZW3: $path_hint" }
+            }
+            Book { format: Format.Azw3, path: path_hint.clone(), inner: BookInner.Mobi { book: mb } }
+        }
+        Format.Mobi => {
+            let mb = try {
+                caliblood.mobi.MobiBook.open(raw.view_of())?
+            } catch {
+                _ => fail EngineError.Parse { msg: "failed to parse MOBI: $path_hint" }
+            }
+            Book { format: Format.Mobi, path: path_hint.clone(), inner: BookInner.Mobi { book: mb } }
+        }
+        Format.Fb2 => {
+            let xml = try {
+                std.text.from_utf8(raw)?
+            } catch {
+                _ => fail EngineError.Parse { msg: "FB2 is not valid UTF-8: $path_hint" }
+            }
+            let fb = caliblood.fb2.parse_fb2_xml(xml)
+            Book { format: Format.Fb2, path: path_hint.clone(), inner: BookInner.Fb2 { book: fb } }
+        }
+        Format.Cbz => {
+            let cb = try {
+                caliblood.cbz.open_cbz(move raw, path_hint)?
+            } catch {
+                _ => fail EngineError.Parse { msg: "failed to parse CBZ: $path_hint" }
+            }
+            Book { format: Format.Cbz, path: path_hint.clone(), inner: BookInner.Cbz { book: cb } }
+        }
+        Format.Epub => {
+            let eb = try {
+                caliblood.epub.Epub.open(move raw)?
+            } catch {
+                _ => fail EngineError.Parse { msg: "failed to parse EPUB: $path_hint" }
+            }
+            Book { format: Format.Epub, path: path_hint.clone(), inner: BookInner.Epub { book: eb } }
+        }
+    }
+}
+
+pub fn Book.open(path: str) -> Book needs { std.sys.Fs } fails { EngineError } {
+    let raw = try {
+        std.sys.Fs.read(path)?
+    } catch {
+        _ => fail EngineError.Io { msg: "failed to read file: $path" }
+    }
+    Book.open_bytes(move raw, path)?
+}
+
+pub fn Book.format_name(b: Book) -> str {
+    b.format.name()
+}
+
+pub fn Book.title(b: Book) -> str {
+    match b.inner {
+        BookInner.Epub { book } => book.metadata.title.clone(),
+        BookInner.Kfx { book } => book.metadata.title.clone(),
+        BookInner.Mobi { book } => book.metadata.title.clone(),
+        BookInner.Fb2 { book } => book.metadata.title.clone(),
+        BookInner.Cbz { book } => book.title.clone(),
+    }
+}
+
+pub fn Book.authors(b: Book) -> Vec<str> {
+    match b.inner {
+        BookInner.Epub { book } => book.metadata.creators.clone(),
+        BookInner.Kfx { book } => book.metadata.creators.clone(),
+        BookInner.Mobi { book } => book.metadata.creators.clone(),
+        BookInner.Fb2 { book } => book.metadata.creators.clone(),
+        BookInner.Cbz { .. } => Vec.new<str>(),
+    }
+}
+
+pub fn Book.chapter_count(b: Book) -> u64 {
+    match b.inner {
+        BookInner.Epub { book } => book.chapter_count(),
+        BookInner.Kfx { book } => book.chapters.len(),
+        BookInner.Mobi { .. } => 1,
+        BookInner.Fb2 { book } => book.chapters.len(),
+        BookInner.Cbz { book } => book.pages.len(),
+    }
+}
+
+pub fn Book.meta_json(b: Book) -> str {
+    match b.inner {
+        BookInner.Epub { book } => caliblood.api.epub_meta_json(book),
+        BookInner.Kfx { book } => caliblood.api.kfx_meta_json(book),
+        BookInner.Mobi { book } => caliblood.api.mobi_meta_json(book),
+        BookInner.Fb2 { book } => caliblood.fb2.fb2_meta_json(book),
+        BookInner.Cbz { book } => caliblood.cbz.cbz_meta_json(book),
+    }
+}
+
+pub fn Book.toc_json(b: Book) -> str {
+    match b.inner {
+        BookInner.Epub { book } => caliblood.api.epub_toc_json(book),
+        BookInner.Kfx { book } => caliblood.api.kfx_toc_json(book),
+        BookInner.Mobi { book } => "[{\"index\":0,\"label\":${caliblood.api.json_quote(book.metadata.title)}}]",
+        BookInner.Fb2 { book } => caliblood.fb2.fb2_toc_json(book),
+        BookInner.Cbz { book } => caliblood.cbz.cbz_toc_json(book),
+    }
+}
+
+pub fn Book.chapter_title(b: Book, idx: u64) -> str {
+    match b.inner {
+        BookInner.Epub { book } => if idx < book.toc.len() { book.toc[idx].label.clone() } else { "Chapter ${idx + 1}" },
+        BookInner.Kfx { book } => if idx < book.chapters.len() { book.chapters[idx].title.clone() } else { "Chapter ${idx + 1}" },
+        BookInner.Mobi { book } => book.metadata.title.clone(),
+        BookInner.Fb2 { book } => if idx < book.chapters.len() { book.chapters[idx].title.clone() } else { "Chapter ${idx + 1}" },
+        BookInner.Cbz { .. } => "Page ${idx + 1}",
+    }
+}
+
+pub fn Book.chapter_text(b: Book, idx: u64) -> str fails { EngineError } {
+    let count = b.chapter_count()
+    if idx >= count {
+        fail EngineError.OutOfRange { index: idx, count: count }
+    }
+    match b.inner {
+        BookInner.Epub { book } => try { book.chapter_text(idx)? } catch { _ => fail EngineError.Parse { msg: "failed to read chapter $idx" } },
+        BookInner.Kfx { book } => std.text.join(book.chapters[idx].paragraphs, "\n\n"),
+        BookInner.Mobi { book } => caliblood.xml.xhtml_to_text(book.html),
+        BookInner.Fb2 { book } => book.chapters[idx].text.clone(),
+        BookInner.Cbz { book } => "[image: ${book.pages[idx].name}]",
+    }
+}
+
+pub fn Book.chapter_html(b: Book, idx: u64) -> str fails { EngineError } {
+    let count = b.chapter_count()
+    if idx >= count {
+        fail EngineError.OutOfRange { index: idx, count: count }
+    }
+    match b.inner {
+        BookInner.Epub { book } => try { book.chapter_xhtml(idx)? } catch { _ => fail EngineError.Parse { msg: "failed to read chapter $idx" } },
+        BookInner.Kfx { book } => {
+            let txt = caliblood.xml.escape_xml(std.text.join(book.chapters[idx].paragraphs, "\n\n")).replace("\n\n", "</p><p>")
+            "<p>$txt</p>"
+        }
+        BookInner.Mobi { book } => book.html.clone(),
+        BookInner.Fb2 { book } => book.chapters[idx].html.clone(),
+        BookInner.Cbz { book } => {
+            let uri = try { caliblood.cbz.cbz_page_data_uri(book, idx)? } catch { _ => "" }
+            "<img src=\"$uri\" alt=\"Page ${idx + 1}\"/>"
+        }
+    }
+}
+
+pub fn Book.chapter_json(b: Book, idx: u64, mode: str) -> str fails { EngineError } {
+    let content = if mode == "html" {
+        b.chapter_html(idx)?
+    } else {
+        b.chapter_text(idx)?
+    }
+    let fmt = b.format_name()
+    let title = b.chapter_title(idx)
+    let cfi = caliblood.reader_ext.chapter_cfi(idx)
+    "{\"index\":$idx,\"format\":${caliblood.api.json_quote(fmt)},\"title\":${caliblood.api.json_quote(title)},\"cfi\":${caliblood.api.json_quote(cfi)},\"mode\":${caliblood.api.json_quote(mode)},\"content\":${caliblood.api.json_quote(content)}}"
+}
+
+pub fn Book.all_chapters_text(b: Book) -> Vec<str> {
+    let count = b.chapter_count()
+    let out = Vec.with_capacity<str>(count)
+    let i: u64 = 0
+    while i < count {
+        let tx = try { b.chapter_text(i)? } catch { _ => "" }
+        out.push(tx)
+        i = i + 1
+    }
+    out
+}
+
+pub fn Book.search_json(b: Book, query: str, limit: u64) -> str {
+    let q_low = std.text.ascii_lower_str(query)
+    let hits = Vec.new<caliblood.api.SearchHit>()
+    let count = b.chapter_count()
+    let max_hits = if limit == 0 { 50u64 } else { limit }
+    let i: u64 = 0
+    while i < count && hits.len() < max_hits {
+        let tx = try { b.chapter_text(i)? } catch { _ => "" }
+        caliblood.api.search_text_in_chapter(i, tx, q_low, mut hits, max_hits)
+        i = i + 1
+    }
+    caliblood.api.hits_to_json(hits)
+}
+
+pub fn Book.analytics_json(b: Book) -> str {
+    caliblood.reader_ext.analytics_json(caliblood.reader_ext.compute_analytics(b.all_chapters_text()))
+}
+
+pub fn Book.rag_json(b: Book, max_tokens: u64) -> str {
+    caliblood.reader_ext.rag_chunks_json(caliblood.reader_ext.chunk_for_rag(b.all_chapters_text(), max_tokens))
+}
+
+pub fn Book.tts_ssml(b: Book, idx: u64, lang: str, rate: str) -> str fails { EngineError } {
+    let title = b.chapter_title(idx)
+    let text = b.chapter_text(idx)?
+    caliblood.reader_ux.generate_ssml(title, text, lang, rate)
+}
+
+pub fn Book.render_html(b: Book, opts: caliblood.reader_ux.RenderOptions) -> str {
+    let eff = opts
+    let is_cbz = match b.format { Format.Cbz => true, _ => false }
+    if is_cbz {
+        eff.fixed_layout = true
+        if eff.layout == "paginated" { eff.layout = "spread" }
+    }
+    let chs = Vec.new<caliblood.reader_ux.ReaderChapter>()
+    let count = b.chapter_count()
+    let i: u64 = 0
+    while i < count {
+        let raw_html = try { b.chapter_html(i)? } catch { _ => "" }
+        let html = if is_cbz { raw_html } else { caliblood.reader_ext.sanitize_html(raw_html) }
+        chs.push(caliblood.reader_ux.ReaderChapter {
+            title: b.chapter_title(i),
+            html: html,
+            is_image: is_cbz,
+        })
+        i = i + 1
+    }
+    caliblood.reader_ux.render_reader_html(b.title(), std.text.join(b.authors(), ", "), chs, eff)
+}
+
+test "engine opens fb2 and exposes unified API" {
+    let sample = r#"<?xml version="1.0" encoding="utf-8"?>
+<FictionBook xmlns="http://www.gribuser.ru/xml/fictionbook/2.0">
+  <description><title-info><author><first-name>Ada</first-name><last-name>Lovelace</last-name></author><book-title>Notes</book-title><lang>en</lang></title-info></description>
+  <body>
+    <section><title><p>Intro</p></title><p>Analytical engine computes polynomials smoothly.</p></section>
+  </body>
+</FictionBook>"#
+    let book = Book.open_bytes(std.bytes.of_str(sample), "notes.fb2")?
+    assert(book.format_name() == "fb2")
+    assert(book.title() == "Notes")
+    assert(book.chapter_count() == 1)
+    assert(book.chapter_text(0)?.contains("Analytical engine"))
+    assert(book.chapter_json(0, "text")?.contains("\"cfi\":\"epubcfi("))
+    assert(book.search_json("polynomials", 10).contains("polynomials"))
+    assert(book.analytics_json().contains("\"words\""))
+    assert(book.tts_ssml(0, "en-US", "100%")?.contains("<speak"))
+    assert(book.render_html(caliblood.reader_ux.RenderOptions.default()).contains("<!doctype html>"))
+    let err_hit = try {
+        let _ = book.chapter_text(5)?
+        false
+    } catch {
+        EngineError.OutOfRange { .. } => true,
+        _ => false,
+    }
+    assert(err_hit)
+}
