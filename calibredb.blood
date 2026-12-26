@@ -1272,44 +1272,173 @@ pub fn cmd_add(
 }
 
 pub fn cmd_remove(lib_path: str, book_id: u64) needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { DbError, std.sys.IoError } {
+    let ids = Vec.new<u64>()
+    ids.push(book_id)
+    cmd_remove_many(lib_path, ids)?
+}
+
+pub fn cmd_remove_many(lib_path: str, ids: Vec<u64>) needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { DbError, std.sys.IoError } {
+    if ids.is_empty() {
+        fail DbError.BadArg { msg: "no book ids supplied" }
+    }
     let _ = backup_database(lib_path)?
     let triggers = save_triggers(lib_path)?
+    let custom_links = query_rows(lib_path, "SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE 'books_custom_column%_link';")?
     let sql = std.bytes.Bytes.new()
     sql.push_str("BEGIN IMMEDIATE;\n")
     append_trigger_drops(mut sql)
-    // Remove book rows from every standard child table and each custom-column link table.
-    let custom_links = query_rows(lib_path, "SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE 'books_custom_column%_link';")?
-    let ci = 0u64
-    while ci < custom_links.len() {
-        if !custom_links[ci].is_empty() {
-            let tname = custom_links[ci][0].replace("\"", "\"\"")
-            sql.push_str("DELETE FROM \"$tname\" WHERE book = $book_id;\n")
+    let ii: u64 = 0
+    while ii < ids.len() {
+        let book_id = ids[ii]
+        let ci = 0u64
+        while ci < custom_links.len() {
+            if !custom_links[ci].is_empty() {
+                let tname = custom_links[ci][0].replace("\"", "\"\"")
+                sql.push_str("DELETE FROM \"$tname\" WHERE book = $book_id;\n")
+            }
+            ci = ci + 1
         }
-        ci = ci + 1
+        sql.push_str("DELETE FROM books_authors_link WHERE book = $book_id;\n")
+        sql.push_str("DELETE FROM books_tags_link WHERE book = $book_id;\n")
+        sql.push_str("DELETE FROM books_series_link WHERE book = $book_id;\n")
+        sql.push_str("DELETE FROM books_publishers_link WHERE book = $book_id;\n")
+        sql.push_str("DELETE FROM books_languages_link WHERE book = $book_id;\n")
+        sql.push_str("DELETE FROM books_ratings_link WHERE book = $book_id;\n")
+        sql.push_str("DELETE FROM comments WHERE book = $book_id;\n")
+        sql.push_str("DELETE FROM identifiers WHERE book = $book_id;\n")
+        sql.push_str("DELETE FROM data WHERE book = $book_id;\n")
+        sql.push_str("DELETE FROM last_read_positions WHERE book = $book_id;\n")
+        sql.push_str("DELETE FROM conversion_options WHERE book = $book_id;\n")
+        sql.push_str("DELETE FROM books_plugin_data WHERE book = $book_id;\n")
+        sql.push_str("DELETE FROM books_pages_link WHERE book = $book_id;\n")
+        sql.push_str("DELETE FROM book_storage WHERE book = $book_id;\n")
+        sql.push_str("DELETE FROM annotations WHERE book = $book_id;\n")
+        sql.push_str("DELETE FROM annotations_dirtied WHERE book = $book_id;\n")
+        sql.push_str("DELETE FROM metadata_dirtied WHERE book = $book_id;\n")
+        sql.push_str("DELETE FROM books WHERE id = $book_id;\n")
+        ii = ii + 1
     }
-    sql.push_str("DELETE FROM books_authors_link WHERE book = $book_id;\n")
-    sql.push_str("DELETE FROM books_tags_link WHERE book = $book_id;\n")
-    sql.push_str("DELETE FROM books_series_link WHERE book = $book_id;\n")
-    sql.push_str("DELETE FROM books_publishers_link WHERE book = $book_id;\n")
-    sql.push_str("DELETE FROM books_languages_link WHERE book = $book_id;\n")
-    sql.push_str("DELETE FROM books_ratings_link WHERE book = $book_id;\n")
-    sql.push_str("DELETE FROM comments WHERE book = $book_id;\n")
-    sql.push_str("DELETE FROM identifiers WHERE book = $book_id;\n")
-    sql.push_str("DELETE FROM data WHERE book = $book_id;\n")
-    sql.push_str("DELETE FROM last_read_positions WHERE book = $book_id;\n")
-    sql.push_str("DELETE FROM conversion_options WHERE book = $book_id;\n")
-    sql.push_str("DELETE FROM books_plugin_data WHERE book = $book_id;\n")
-    sql.push_str("DELETE FROM books_pages_link WHERE book = $book_id;\n")
-    sql.push_str("DELETE FROM book_storage WHERE book = $book_id;\n")
-    sql.push_str("DELETE FROM annotations WHERE book = $book_id;\n")
-    sql.push_str("DELETE FROM annotations_dirtied WHERE book = $book_id;\n")
-    sql.push_str("DELETE FROM metadata_dirtied WHERE book = $book_id;\n")
-    sql.push_str("DELETE FROM books WHERE id = $book_id;\n")
     append_trigger_restore(mut sql, triggers)
     sql.push_str("COMMIT;\n")
     let sql_str = try { sql.to_str()? } catch { std.Malformed { .. } => fail DbError.SqlFailed { msg: "failed to build SQL" } }
     let _ = exec_script(lib_path, sql_str)?
-    std.sys.Stdio.write_out("Removed book id: $book_id\n")?
+    let id_strs = Vec.with_capacity<str>(ids.len())
+    let pi: u64 = 0
+    while pi < ids.len() { id_strs.push("${ids[pi]}"); pi = pi + 1 }
+    std.sys.Stdio.write_out("Removed book id(s): ${std.text.join(id_strs, ", ")}\n")?
+}
+
+pub fn cmd_add_empty(
+    lib_path: str,
+    title_opt: Option<str>,
+    authors_raw: Option<str>,
+) needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { DbError, std.sys.IoError } {
+    let _ = backup_database(lib_path)?
+    let triggers = save_triggers(lib_path)?
+    let title = match title_opt {
+        Option.Some(t) => if t.trim().is_empty() { "Untitled".clone() } else { t.trim().clone() },
+        Option.None => "Untitled".clone(),
+    }
+    let author_list = match authors_raw {
+        Option.Some(a) => {
+            let parts = a.split(",")
+            let out = Vec.new<str>()
+            let pi: u64 = 0
+            while pi < parts.len() {
+                let s = parts[pi].trim()
+                if !s.is_empty() { out.push(s.clone()) }
+                pi = pi + 1
+            }
+            if out.is_empty() { out.push("Unknown".clone()) }
+            out
+        }
+        Option.None => {
+            let out = Vec.new<str>()
+            out.push("Unknown".clone())
+            out
+        }
+    }
+    let tsort = title_sort_key(title)
+    let asort = author_sort_key(author_list[0])
+    let safe_author = asort.replace("/", "_").replace("\\", "_").replace(":", "_")
+    let safe_title = title.replace("/", "_").replace("\\", "_").replace(":", "_")
+    let sql = std.bytes.Bytes.new()
+    sql.push_str("BEGIN IMMEDIATE;\n")
+    append_trigger_drops(mut sql)
+    sql.push_str("INSERT INTO books (title, sort, author_sort, path, has_cover, uuid) VALUES ('${sql_escape(title)}', '${sql_escape(tsort)}', '${sql_escape(asort)}', '${sql_escape(safe_author)}/${sql_escape(safe_title)}', 0, lower(hex(randomblob(16))));\n")
+    let ai: u64 = 0
+    while ai < author_list.len() {
+        let au = author_list[ai]
+        let aus = author_sort_key(au)
+        sql.push_str("INSERT OR IGNORE INTO authors (name, sort) VALUES ('${sql_escape(au)}', '${sql_escape(aus)}');\n")
+        sql.push_str("INSERT INTO books_authors_link (book, author) SELECT (SELECT MAX(id) FROM books), id FROM authors WHERE name = '${sql_escape(au)}';\n")
+        ai = ai + 1
+    }
+    append_trigger_restore(mut sql, triggers)
+    sql.push_str("COMMIT;\n")
+    let sql_str = try { sql.to_str()? } catch { std.Malformed { .. } => fail DbError.SqlFailed { msg: "failed to build SQL" } }
+    let _ = exec_script(lib_path, sql_str)?
+    let id_rows = query_rows(lib_path, "SELECT COALESCE(MAX(id), 0) FROM books;")?
+    let book_id = if !id_rows.is_empty() && !id_rows[0].is_empty() { id_rows[0][0] } else { "0" }
+    let rel_dir = "$safe_author/$safe_title ($book_id)"
+    let upd_sql = "UPDATE books SET path = '${sql_escape(rel_dir)}' WHERE id = $book_id;"
+    let _ = exec_script(lib_path, upd_sql)?
+    let _ = try { std.sys.Fs.make_dir_all(join_lib_path(lib_path, rel_dir))?; () } catch { _ => () }
+    std.sys.Stdio.write_out("Added empty book id: $book_id\n")?
+}
+
+pub fn cmd_set_custom(
+    lib_path: str,
+    book_id: u64,
+    label_raw: str,
+    value: str,
+) needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { DbError, std.sys.IoError } {
+    let label = if label_raw.starts_with("#") { label_raw[1..label_raw.len()].clone() } else { label_raw.clone() }
+    let col_rows = query_rows(lib_path, "SELECT id, datatype, is_multiple FROM custom_columns WHERE label = '${sql_escape(label)}';")?
+    if col_rows.is_empty() || col_rows[0].len() < 3 {
+        fail DbError.NotFound { msg: "custom column '#$label' not found" }
+    }
+    let cid = col_rows[0][0]
+    let dtype = col_rows[0][1]
+    let _ = backup_database(lib_path)?
+    let triggers = save_triggers(lib_path)?
+    let tbl = "custom_column_$cid"
+    let link_tbl = "books_custom_column_${cid}_link"
+    let sql = std.bytes.Bytes.new()
+    sql.push_str("BEGIN IMMEDIATE;\n")
+    append_trigger_drops(mut sql)
+    if dtype == "bool" || dtype == "int" || dtype == "float" || dtype == "rating" || dtype == "comments" || dtype == "datetime" {
+        sql.push_str("DELETE FROM $tbl WHERE book = $book_id;\n")
+        if !value.is_empty() {
+            if dtype == "bool" {
+                let lv = std.text.ascii_lower_str(value.trim())
+                let bv = if lv == "1" || lv == "true" || lv == "yes" { "1" } else { "0" }
+                sql.push_str("INSERT INTO $tbl (book, value) VALUES ($book_id, $bv);\n")
+            } else if dtype == "int" || dtype == "float" || dtype == "rating" {
+                sql.push_str("INSERT INTO $tbl (book, value) VALUES ($book_id, ${value.trim()});\n")
+            } else {
+                sql.push_str("INSERT INTO $tbl (book, value) VALUES ($book_id, '${sql_escape(value)}');\n")
+            }
+        }
+    } else {
+        sql.push_str("DELETE FROM $link_tbl WHERE book = $book_id;\n")
+        let parts = value.split(",")
+        let pi: u64 = 0
+        while pi < parts.len() {
+            let v = parts[pi].trim()
+            if !v.is_empty() {
+                sql.push_str("INSERT OR IGNORE INTO $tbl (value) VALUES ('${sql_escape(v)}');\n")
+                sql.push_str("INSERT INTO $link_tbl (book, value) SELECT $book_id, id FROM $tbl WHERE value = '${sql_escape(v)}';\n")
+            }
+            pi = pi + 1
+        }
+    }
+    sql.push_str("UPDATE books SET last_modified = datetime('now') WHERE id = $book_id;\n")
+    append_trigger_restore(mut sql, triggers)
+    sql.push_str("COMMIT;\n")
+    let sql_str = try { sql.to_str()? } catch { std.Malformed { .. } => fail DbError.SqlFailed { msg: "failed to build SQL" } }
+    let _ = exec_script(lib_path, sql_str)?
+    std.sys.Stdio.write_out("Updated custom column '#$label' on book $book_id\n")?
 }
 
 pub fn cmd_add_format(lib_path: str, book_id: u64, file_path: str) needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { DbError, std.sys.IoError } {
@@ -1666,7 +1795,7 @@ fn open_fts_writer(path: str) -> bsqlite.Database needs { std.sys.Fs } fails { D
 }
 
 pub fn cmd_fts_index(lib_path: str) needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { DbError, std.sys.IoError } {
-    let rows = query_rows(lib_path, "SELECT b.id, COALESCE(b.title, ''), d.format, d.name, b.path FROM data d JOIN books b ON b.id = d.book ORDER BY b.id, d.format;")?
+    let rows = query_rows(lib_path, "SELECT b.id, COALESCE(b.title, ''), d.format, d.name, b.path, COALESCE(b.last_modified, '') FROM data d JOIN books b ON b.id = d.book ORDER BY b.id, d.format;")?
     let dir = join_lib_path(lib_path, ".caliblood")
     std.sys.Fs.make_dir_all(dir)?
     let path = fts_db_path(lib_path)
@@ -1674,25 +1803,71 @@ pub fn cmd_fts_index(lib_path: str) needs { std.sys.Fs, std.sys.Clock, std.sys.S
     defer bsqlite.Database.close(move db)
     db.set_clock_wall_ns(std.time.wall_ns())
     try {
-        let _ = db.exec("DROP TABLE IF EXISTS books_fts;")?
+        let _ = db.exec("CREATE VIRTUAL TABLE IF NOT EXISTS books_fts USING fts5(book, format, title, body);")?
+        let _ = db.exec("CREATE TABLE IF NOT EXISTS fts_meta (book TEXT, format TEXT, last_modified TEXT, title TEXT, PRIMARY KEY (book, format));")?
     } catch {
         e => fail sql_to_db(e)
     }
-    try {
-        let _ = db.exec("CREATE VIRTUAL TABLE books_fts USING fts5(book, format, title, body);")?
+
+    // Load previously indexed (book, format) -> (last_modified, title)
+    let prev_keys = Vec.new<str>()
+    let prev_mods = Vec.new<str>()
+    let prev_titles = Vec.new<str>()
+    let prev_rs = try {
+        db.query("SELECT book, format, COALESCE(last_modified, ''), COALESCE(title, '') FROM fts_meta;")?
     } catch {
-        e => fail sql_to_db(e)
+        _ => fail DbError.SqlFailed { msg: "failed to read fts_meta" }
     }
+    let pr: u64 = 0
+    while pr < prev_rs.len() {
+        let bk = cell_text(prev_rs, pr, 0)
+        let fm = cell_text(prev_rs, pr, 1)
+        prev_keys.push("$bk|$fm")
+        prev_mods.push(cell_text(prev_rs, pr, 2))
+        prev_titles.push(cell_text(prev_rs, pr, 3))
+        pr = pr + 1
+    }
+
     try {
         let _ = db.exec("BEGIN;")?
     } catch {
         e => fail sql_to_db(e)
     }
-    let count: u64 = 0
+    let live_keys = Vec.new<str>()
+    let indexed: u64 = 0
+    let skipped: u64 = 0
     let i: u64 = 0
     while i < rows.len() {
         let r = rows[i]
-        if r.len() >= 5 {
+        if r.len() >= 6 {
+            let key = "${r[0]}|${r[2]}"
+            live_keys.push(key.clone())
+            let unchanged = false
+            let pk: u64 = 0
+            while pk < prev_keys.len() {
+                if prev_keys[pk] == key && prev_mods[pk] == r[5] && prev_titles[pk] == r[1] {
+                    unchanged = true
+                    break
+                }
+                pk = pk + 1
+            }
+            if unchanged {
+                skipped = skipped + 1
+                i = i + 1
+                continue
+            }
+            let del_p = Vec.new<bsqlite.OwnedVal>()
+            del_p.push(bsqlite.OwnedVal.text(r[0]))
+            del_p.push(bsqlite.OwnedVal.text(r[2]))
+            try {
+                let _ = db.exec_params("DELETE FROM books_fts WHERE book = ? AND format = ?;", del_p.view_of())?
+                let _ = db.exec_params("DELETE FROM fts_meta WHERE book = ? AND format = ?;", del_p.view_of())?
+            } catch {
+                e => {
+                    let _ = try { let _o = db.exec("ROLLBACK;")?; () } catch { _ => () }
+                    fail sql_to_db(e)
+                }
+            }
             let body = render_book_text(lib_path, r[4], r[3], r[2])
             if !body.trim().is_empty() {
                 let params = Vec.new<bsqlite.OwnedVal>()
@@ -1700,25 +1875,66 @@ pub fn cmd_fts_index(lib_path: str) needs { std.sys.Fs, std.sys.Clock, std.sys.S
                 params.push(bsqlite.OwnedVal.text(r[2]))
                 params.push(bsqlite.OwnedVal.text(r[1]))
                 params.push(bsqlite.OwnedVal.text(body))
+                let mp = Vec.new<bsqlite.OwnedVal>()
+                mp.push(bsqlite.OwnedVal.text(r[0]))
+                mp.push(bsqlite.OwnedVal.text(r[2]))
+                mp.push(bsqlite.OwnedVal.text(r[5]))
+                mp.push(bsqlite.OwnedVal.text(r[1]))
                 try {
                     let _ = db.exec_params("INSERT INTO books_fts(book, format, title, body) VALUES (?, ?, ?, ?);", params.view_of())?
+                    let _ = db.exec_params("INSERT INTO fts_meta(book, format, last_modified, title) VALUES (?, ?, ?, ?);", mp.view_of())?
                 } catch {
                     e => {
                         let _ = try { let _o = db.exec("ROLLBACK;")?; () } catch { _ => () }
                         fail sql_to_db(e)
                     }
                 }
-                count = count + 1
+                indexed = indexed + 1
             }
         }
         i = i + 1
     }
+
+    // Remove deleted book/format entries
+    let removed: u64 = 0
+    let dk: u64 = 0
+    while dk < prev_keys.len() {
+        let pkey = prev_keys[dk]
+        let found = false
+        let lk: u64 = 0
+        while lk < live_keys.len() {
+            if live_keys[lk] == pkey { found = true; break }
+            lk = lk + 1
+        }
+        if !found {
+            let sep: Option<u64> = try { Option.Some(pkey.find("|")?) } catch { _ => Option.None }
+            if sep is Option.Some(sp) {
+                let dbk = pkey[0..sp].clone()
+                let dfm = pkey[(sp + 1)..pkey.len()].clone()
+                let dp = Vec.new<bsqlite.OwnedVal>()
+                dp.push(bsqlite.OwnedVal.text(dbk))
+                dp.push(bsqlite.OwnedVal.text(dfm))
+                try {
+                    let _ = db.exec_params("DELETE FROM books_fts WHERE book = ? AND format = ?;", dp.view_of())?
+                    let _ = db.exec_params("DELETE FROM fts_meta WHERE book = ? AND format = ?;", dp.view_of())?
+                } catch {
+                    e => {
+                        let _ = try { let _o = db.exec("ROLLBACK;")?; () } catch { _ => () }
+                        fail sql_to_db(e)
+                    }
+                }
+                removed = removed + 1
+            }
+        }
+        dk = dk + 1
+    }
+
     try {
         let _ = db.exec("COMMIT;")?
     } catch {
         e => fail sql_to_db(e)
     }
-    std.sys.Stdio.write_out("Indexed $count format(s) into: $path\n")?
+    std.sys.Stdio.write_out("Indexed $indexed format(s) ($skipped unchanged, $removed removed) into: $path\n")?
 }
 
 pub fn cmd_fts_search(lib_path: str, query: str, json_out: bool) needs { std.sys.Fs, std.sys.Stdio } fails { DbError, std.sys.IoError } {

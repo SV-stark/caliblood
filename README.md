@@ -8,10 +8,10 @@
 
 <p align="center">
   <a href="https://github.com/SV-stark/caliblood/releases"><img src="https://img.shields.io/github/v/release/SV-stark/caliblood?style=flat&colorA=111111&colorB=c41224&label=release" alt="Release"></a>
-  <a href="https://github.com/SV-stark/caliblood/actions/workflows/release.yml"><img src="https://img.shields.io/github/actions/workflow/status/SV-stark/caliblood/release.yml?style=flat&colorA=111111&colorB=c41224&label=build" alt="Build"></a>
+  <a href="https://github.com/SV-stark/caliblood/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/SV-stark/caliblood/ci.yml?style=flat&colorA=111111&colorB=c41224&label=CI" alt="CI"></a>
   <a href="https://github.com/anomalyco/blood"><img src="https://img.shields.io/badge/Blood-0.0.23+-c41224?style=flat&colorA=111111&colorB=c41224" alt="Blood 0.0.23+"></a>
   <a href="#capabilities"><img src="https://img.shields.io/badge/SQLite-embedded_bsqlite-c41224?style=flat&colorA=111111&colorB=c41224" alt="Embedded SQLite"></a>
-  <a href="#development"><img src="https://img.shields.io/badge/tests-22%2F22_passing-c41224?style=flat&colorA=111111&colorB=c41224" alt="Tests 22/22 passing"></a>
+  <a href="#development"><img src="https://img.shields.io/badge/tests-27%2F27_passing-c41224?style=flat&colorA=111111&colorB=c41224" alt="Tests 27/27 passing"></a>
   <a href="#install"><img src="https://img.shields.io/badge/platforms-win_%7C_linux_%7C_macOS-c41224?style=flat&colorA=111111&colorB=c41224" alt="Platforms"></a>
   <a href="#license"><img src="https://img.shields.io/badge/license-MIT-111111?style=flat&colorA=111111&colorB=c41224" alt="MIT License"></a>
 </p>
@@ -125,7 +125,7 @@ See [API.md](API.md) for the ebook reader backend JSON API, [USAGE.md](USAGE.md)
 
 Release benchmark against `ebook-rs` `0.23.1` on *Alice in Wonderland* EPUB3 (`956 KB`, `alice.txt` = `145,057 B`), 1 warmup + 5 timed runs:
 
-*Measured on v0.5.0 (before the embedded SQLite engine):*
+*Measured on v0.5.0 (before the embedded SQLite engine). On v0.6.0 with embedded `bsqlite` + FTS5 compiled in, the Windows x86-64 release binary is **6.71 MB** (`7,037,440 B`):*
 
 | Metric | `caliblood` | `ebook-rs` | Ratio |
 | :--- | ---: | ---: | ---: |
@@ -144,12 +144,12 @@ Release benchmark against `ebook-rs` `0.23.1` on *Alice in Wonderland* EPUB3 (`9
 
 | Subsystem | Supported Features |
 | :--- | :--- |
-| **`calibredb`** | Manage Calibre `metadata.db` via embedded pure-Blood `bsqlite` (no `sqlite3` CLI needed): `list`, `search`, `show_metadata`, `set_metadata`, `add`, `remove`, `add_format`, `remove_format`, `backup_metadata`, `list_categories`, `custom_columns`, `saved_searches`, `check_library`, `export`, `embed_metadata`, `list_formats`, `catalog` (CSV / JSON / BibTeX), `restore_database`, `clone`, `fts_index`, and `fts_search` (sidecar `.caliblood/fts.db` FTS5 index with phrases, `AND`-joined terms, and `*` prefixes). Calibre search syntax (`title:`, `author:`, `tags:`, `formats:`, `identifiers:`, `rating:>3`, `#custom`, `AND`/`OR`/`NOT`, parentheses, quoted phrases, `=`, `~`, `<`, `>`, `<=`, `>=`, `*` wildcards), multi-column sorting, `--fields`, `--ascending`/`--descending`, `--offset`, `--limit`, and `--for-machine` JSON. |
+| **`calibredb`** | Manage Calibre `metadata.db` via embedded pure-Blood `bsqlite` (no `sqlite3` CLI needed): `list`, `search`, `show_metadata`, `set_metadata`, `set_custom`, `add`, `add_empty`, `remove` (single or bulk IDs), `add_format`, `remove_format`, `backup_metadata`, `list_categories`, `custom_columns`, `saved_searches`, `check_library`, `export`, `embed_metadata`, `list_formats`, `catalog` (CSV / JSON / BibTeX), `restore_database`, `clone`, incremental `fts_index`, and `fts_search` (sidecar `.caliblood/fts.db` FTS5 index with `fts_meta` change tracking). Calibre search syntax (`title:`, `author:`, `tags:`, `formats:`, `identifiers:`, `rating:>3`, `#custom`, `AND`/`OR`/`NOT`, parentheses, quoted phrases, `=`, `~`, `<`, `>`, `<=`, `>=`, `*` wildcards), multi-column sorting, `--fields`, `--ascending`/`--descending`, `--offset`, `--limit`, and `--for-machine` JSON. |
 | **`meta`** | `ebook-meta` parity: read and write full OPF 2/3 metadata (`title`, `title-sort`, `authors`, `author-sort`, `series`, `index`, `tags`, `isbn`, `identifiers`, `publisher`, `pubdate`, `language`, `comments`, `rating`), OPF import/export (`--from-opf`, `--to-opf`), cover extraction (`--get-cover` for EPUB/MOBI/AZW3/KFX), and cover replacement (`--cover`). |
 | **`polish`** | `ebook-polish` parity: upgrade EPUB 2 → 3 (`--upgrade-epub3`/`--upgrade-book`), smarten punctuation (`--smarten`/`--smarten-punctuation`), strip unused archive files (`--remove-unused`), and replace covers (`--cover`). |
 | **`convert`** | `ebook-convert` core: convert `EPUB/KFX/AZW3/MOBI ↔ TXT / MD / HTML / EPUB / KFX / MOBI / AZW3` and `CBZ → EPUB`, with metadata overrides (`--title`, `--authors`, `--tags`, `--language`, `--publisher`, `--isbn`, `--series`, `--index`, `--comments`, `--cover`). |
 | **`kfx` & `kfx_writer`** | Clean-room Amazon Ion 1.0 binary decoder & encoder, KFX (`CONT`/`ENTY`) reader & exporter (interop verified with `ebook-rs`), real `SYM_NAVIGATION_TOC` extraction, chapter grouping, and image/cover extraction. |
-| **`mobi` & `mobi_writer`** | Pure-Blood PalmDOC LZ77 decompressor, PDB/MOBI/EXTH metadata & image extractor, plus uncompressed MOBI/AZW3 writer with EXTH metadata, inline TOC, and cover image. |
+| **`mobi` & `mobi_writer`** | Pure-Blood PalmDOC LZ77 & `HUFF/CDIC` decompressor, PDB/MOBI/EXTH metadata, chapter/TOC & image extractor, plus PalmDOC LZ77-compressed MOBI/AZW3 writer with EXTH metadata, inline TOC, and cover image. |
 | **`inspect`, `toc`, `chapter` & `search`** | Summarize any supported book file or an entire Calibre library (`inspect --json`). Reader backend commands (`toc`, `chapter`, `search`) with `--json` output across `EPUB`, `KFX`, `AZW3`, and `MOBI`. |
 | **`validate`, `analytics` & `rag`** | EPUB structural & metadata validator (`--json`); word/char counts, reading time (250 wpm), Kindle-style 128-byte locations, EPUB CFIs, and FNV-1a fingerprint (`--json`); token-bounded RAG chunker with chapter index & CFIs (`--json`). |
 | **CLI Parity** | `--version`/`-V`, global and per-command `--help`, `--opt=value` syntax, hyphen/underscore aliases (`list-formats` = `list_formats`), `CALIBRE_LIBRARY` environment fallback, and clean stderr errors. |
@@ -201,7 +201,7 @@ blood test
 blood build --release -o caliblood.exe
 ```
 
-The test suite (**`22/22` passing**) covers ZIP, XML, EPUB 2/3, conversions, KFX/Ion 1.0 roundtrips, PalmDOC/MOBI reader & writer, `search_query`, `api` JSON escaping & search, HTML sanitization, analytics, RAG chunking, and `calibredb`.
+The test suite (**`27/27` passing**) covers ZIP, XML, EPUB 2/3, conversions, KFX/Ion 1.0 roundtrips, PalmDOC LZ77 compress/decompress & MOBI writer roundtrips, `search_query`, `api` JSON escaping & search, HTML sanitization, analytics, RAG chunking, malformed-input handling (truncated ZIP/PDB/KFX & XML entities), and `calibredb`.
 
 ---
 

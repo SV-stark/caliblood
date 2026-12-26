@@ -5,6 +5,15 @@ All notable changes to **`caliblood`** will be documented in this file.
 ## [0.6.0] - 2026-12-26
 
 ### Added
+- **Push/PR CI workflow** (`.github/workflows/ci.yml`) — runs `blood check` and `blood test` across Ubuntu, Windows, and macOS on push and pull requests.
+- **`HUFF/CDIC` decompression** (`mobi.blood`) — supports Kindle `HUFF/CDIC` (`compression = 17480`) text decompression with recursion-depth guards.
+- **`MOBI`/`AZW3` reader parity** (`mobi.blood`, `main.blood`) — `toc` and `chapter` (`--html`/`--md`/`--json`) now support `MOBI`/`AZW3` alongside `EPUB` and `KFX`, splitting on `<mbp:pagebreak>` and heading tags.
+- **PalmDOC LZ77 compression** (`mobi_writer.blood`) — `build_mobi` now emits PalmDOC LZ77-compressed text records (`compression = 2`) for smaller output files, verified by roundtrip test.
+- **Incremental `fts_index`** (`calibredb.blood`) — tracks `(book, format, last_modified, title)` in `fts_meta` inside `.caliblood/fts.db` so unchanged books are skipped and deleted entries are pruned automatically.
+- **Batch & custom-column `calibredb` commands** (`calibredb.blood`, `main.blood`) — bulk `remove <id1> <id2,...>` in a single transaction, `add_empty`, and `set_custom <id> <label> <value>`.
+- **Deeper EPUB `validate`** (`reader_ext.blood`) — checks duplicate manifest IDs (`MANIFEST_DUP_ID`), broken TOC targets (`TOC_BROKEN_HREF`), and ZIP/manifest path-traversal safety (`ZIP_PATH_TRAVERSAL`).
+- **JSON error envelopes** (`main.blood`, `API.md`) — structured `{"error":true,"code":"...","message":"..."}` stderr errors on `--json` reader commands and documented error contract.
+- **Tests** — expanded to **27/27 passing** (added PalmDOC roundtrip + malformed-input tests for truncated ZIP, PDB, KFX, and XML entities).
 - **Embedded pure-Blood SQLite backend** (`calibredb.blood`) — replaced the external `sqlite3` CLI with the `bsqlite` package (all database access now runs in-process in Blood); automatic compatibility rewrite of stock Calibre multi-`WHEN` `CASE` triggers preserves stored trigger bytes in place (pads to original length, no data loss, rejects WAL). No `sqlite3` binary is needed.
 - **Safe library writes** — timestamped `metadata.db` snapshots in `<library>/.caliblood-backups/` before every mutation plus `latest.bak`; `restore_database` safety-backs up the current database before restoring and preserves the restored copy; full book/format `remove` including custom-column link tables; trigger-preserving `set_metadata`, `add`, `add_format`, `remove_format`.
 - **Calibre search query engine** (`search_query.blood`) — tokenizer/parser/translator supporting free text, field ops, exact/word/comparison matches, quoted phrases, `AND`/`OR`/`NOT`, parentheses, `*` wildcards, and custom columns; 4 unit tests.

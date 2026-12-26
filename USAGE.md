@@ -104,18 +104,22 @@ caliblood calibredb remove_format 3 AZW3 --with-library <LIB>
 
 `list_formats` prints `format`, `name`, and uncompressed size.
 
-### Add / Remove / Export / Embed
+### Add / Remove / Custom Columns / Export / Embed
 
 ```powershell
 caliblood calibredb add book.epub --title "Title" --authors "Author" --with-library <LIB>
-caliblood calibredb remove 3 --with-library <LIB>
+caliblood calibredb add_empty --title "Planned Book" --authors "Author" --with-library <LIB>
+caliblood calibredb set_custom 3 genre "Sci-Fi" --with-library <LIB>
+caliblood calibredb remove 3 4,5 --with-library <LIB>
 caliblood calibredb export 3 --to-dir "C:\tmp\export" --with-library <LIB>
 caliblood calibredb embed_metadata 3 --with-library <LIB>
 ```
 
 - `add` extracts EPUB metadata when available and derives safe author/title paths (`Author/Title (id)/Title - Author.epub`).
+- `add_empty` creates a metadata-only book record with no format file attached.
+- `set_custom` writes custom column values (text/multi-tag, bool, int, float, rating, comments, datetime) using the column label (with or without leading `#`).
+- `remove` accepts one or more IDs (space- or comma-separated) and deletes all child & custom-column link rows in a single transaction.
 - `add_format` replaces an existing format for the book and marks metadata dirty.
-- `remove` deletes the book's children from every standard table (comments, identifiers, data, annotations, reading positions, plugin data, etc.) as well as custom-column link tables.
 - `export` copies all format files for the book into `--to-dir`.
 - `embed_metadata` rebuilds the book's EPUB with current library metadata and clears `metadata_dirtied`.
 

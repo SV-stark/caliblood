@@ -1,8 +1,76 @@
 namespace caliblood.mobi_writer
 
-// Pure-Blood uncompressed MOBI (PDB/MOBI v6) writer.
+// Pure-Blood PalmDOC LZ77-compressed MOBI (PDB/MOBI v6) writer.
 // Produces MOBI-compatible books with PalmDOC header, MOBI header, EXTH metadata,
 // inline HTML table of contents, and an optional cover image record.
+
+pub fn compress_palmdoc(data: [u8]) -> Vec<u8> {
+    let out = Vec.with_capacity<u8>(data.len())
+    let i: u64 = 0
+    let n = data.len()
+    while i < n {
+        // 1. Try LZ77 backreference (distance 1..2047, length 3..10)
+        let best_dist: u64 = 0
+        let best_len: u64 = 0
+        if i + 3 <= n {
+            let win_start = if i > 2047 { i - 2047 } else { 0u64 }
+            let max_len = if n - i < 10 { n - i } else { 10u64 }
+            let j = if i > 0 { i - 1 } else { 0u64 }
+            let steps: u64 = 0
+            while i > 0 && j >= win_start && steps < 256 {
+                if data[j] == data[i] && data[j + 1] == data[i + 1] && data[j + 2] == data[i + 2] {
+                    let l: u64 = 3
+                    while l < max_len && data[j + l] == data[i + l] {
+                        l = l + 1
+                    }
+                    if l > best_len {
+                        best_len = l
+                        best_dist = i - j
+                        if best_len == 10 { break }
+                    }
+                }
+                if j == 0 { break }
+                j = j - 1
+                steps = steps + 1
+            }
+        }
+        if best_len >= 3 {
+            let pair = (best_dist << 3) | (best_len - 3)
+            out.push(((pair >> 8) | 0x80).to_u8())
+            out.push((pair & 0xFF).to_u8())
+            i = i + best_len
+            continue
+        }
+        let b = data[i]
+        // 2. Space + printable ASCII (0x40..0x7F) encodes in 1 byte as (next ^ 0x80)
+        if b == 32u8 && i + 1 < n && data[i + 1] >= 0x40u8 && data[i + 1] <= 0x7Fu8 {
+            out.push(data[i + 1] ^ 0x80u8)
+            i = i + 2
+            continue
+        }
+        // 3. Literal byte that maps directly (0x00 or 0x09..0x7F)
+        if b == 0u8 || (b >= 9u8 && b <= 127u8) {
+            out.push(b)
+            i = i + 1
+            continue
+        }
+        // 4. Raw byte run (1..8 bytes) for 0x01..0x08 or 0x80..0xFF
+        let run_len: u64 = 1
+        while run_len < 8 && i + run_len < n {
+            let nb = data[i + run_len]
+            if nb == 0u8 || (nb >= 9u8 && nb <= 127u8) { break }
+            run_len = run_len + 1
+        }
+        out.push(run_len.to_u8())
+        let k: u64 = 0
+        while k < run_len {
+            out.push(data[i + k])
+            k = k + 1
+        }
+        i = i + run_len
+    }
+    out
+}
 
 fn push_u16_be(mut out: std.bytes.Bytes, v: u16) {
     out.push_byte(((v >> 8) & 0xFF).to_u8())
@@ -188,7 +256,7 @@ pub fn build_mobi(meta: caliblood.epub.Metadata, html_in: str, cover: Option<Vec
 
     let rec0 = std.bytes.Bytes.new()
     // PalmDOC header (16 bytes)
-    push_u16_be(mut rec0, 1u16) // compression: none
+    push_u16_be(mut rec0, 2u16) // compression: PalmDOC LZ77
     push_u16_be(mut rec0, 0u16)
     push_u32_be(mut rec0, text_length.to_u32())
     push_u16_be(mut rec0, text_rec_count_u16)
@@ -204,18 +272,18 @@ pub fn build_mobi(meta: caliblood.epub.Metadata, html_in: str, cover: Option<Vec
     let records = Vec.new<Vec<u8>>()
     records.push(std.bytes.Bytes.into_vec(move rec0))
 
-    // Text records (uncompressed chunks of at most 4096 bytes)
+    // Text records (PalmDOC LZ77 compressed chunks of at most 4096 uncompressed bytes)
     let ci: u64 = 0
     while ci < chunk_count {
         let start = ci * record_size
         let end = if start + record_size < text_length { start + record_size } else { text_length }
-        let chunk = Vec.new<u8>()
+        let raw_chunk = Vec.new<u8>()
         let j = start
         while j < end {
-            chunk.push(html_bytes[j])
+            raw_chunk.push(html_bytes[j])
             j = j + 1
         }
-        records.push(chunk)
+        records.push(compress_palmdoc(raw_chunk.view_of()))
         ci = ci + 1
     }
 
@@ -336,7 +404,16 @@ test "mobi writer roundtrip metadata and text" {
     assert book.metadata.publisher == "Blood Press"
     assert book.metadata.isbn == "9781234567890"
     assert book.metadata.subjects.len() == 2
-    assert book.compression == 1
+    assert book.compression == 2
     assert book.html.contains("pure-Blood MOBI writer")
     assert book.metadata.language == "en"
+}
+
+test "palmdoc compress and decompress roundtrip" {
+    let sample = "<html><body><h1>Chapter One</h1><p>The quick brown fox jumps over the lazy dog. The quick brown fox jumps over the lazy dog. Hello world! café naïve</p></body></html>"
+    let raw = std.bytes.of_str(sample)
+    let comp = compress_palmdoc(raw.view_of())
+    let decomp = caliblood.mobi.decompress_palmdoc(comp.view_of())
+    assert comp.len() < raw.len()
+    assert std.text.from_utf8_slice(decomp.view_of())? == sample
 }

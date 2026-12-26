@@ -84,6 +84,254 @@ pub fn decompress_palmdoc(data: [u8]) -> Vec<u8> {
     out
 }
 
+fn load_u64_be_padded(data: [u8], bit_pos: u64) -> u64 {
+    // Read up to 64 bits starting at bit_pos (big-endian), zero-padded past EOF.
+    let byte_pos = bit_pos >> 3
+    let bit_off = bit_pos & 7
+    let v: u64 = 0
+    let k: u64 = 0
+    while k < 9 {
+        let b: u64 = if byte_pos + k < data.len() { data[byte_pos + k].to_u64() } else { 0u64 }
+        if k < 8 {
+            v = (v << 8) | b
+        } else if bit_off > 0 {
+            v = (v << bit_off) | (b >> (8 - bit_off))
+        }
+        k = k + 1
+    }
+    if bit_off > 0 && byte_pos + 8 >= data.len() {
+        v = v << bit_off
+    }
+    v
+}
+
+struct HuffDict {
+    pub code_len: Vec<u32>
+    pub is_term: Vec<bool>
+    pub max_code1: Vec<u32>
+    pub min_codes: Vec<u32>
+    pub max_codes: Vec<u32>
+    pub cdic_bits: u64
+    pub dict_bytes: Vec<Vec<u8>>
+    pub dict_flags: Vec<bool>
+    pub dict_loaded: Vec<bool>
+}
+
+fn parse_huff_cdic(bytes: [u8], offsets: [u64], huff_off: u64, huff_cnt: u64) -> Option<HuffDict> {
+    if huff_cnt < 2 || huff_off + huff_cnt > offsets.len() { return Option.None }
+    let hs = offsets[huff_off]
+    let he = if huff_off + 1 < offsets.len() { offsets[huff_off + 1] } else { bytes.len() }
+    if hs + 24 > he || he > bytes.len() { return Option.None }
+    let hrec = bytes[hs..he]
+    if hrec[0] != 72 || hrec[1] != 85 || hrec[2] != 70 || hrec[3] != 70 { return Option.None } // "HUFF"
+    let off1 = load_u32_be_slice(hrec, 16).to_u64()
+    let off2 = load_u32_be_slice(hrec, 20).to_u64()
+    if off1 + 256 * 4 > hrec.len() || off2 + 64 * 4 > hrec.len() { return Option.None }
+
+    let code_len = Vec.with_capacity<u32>(256)
+    let is_term = Vec.with_capacity<bool>(256)
+    let max_code1 = Vec.with_capacity<u32>(256)
+    let i: u64 = 0
+    while i < 256 {
+        let v = load_u32_be_slice(hrec, off1 + i * 4)
+        let cl = v & 0x1Fu32
+        let term = (v & 0x80u32) != 0u32
+        let mc = v >> 8
+        let shifted = if cl > 0u32 && cl <= 32u32 { ((mc + 1u32) << (32u32 - cl)) - 1u32 } else { 0u32 }
+        code_len.push(cl)
+        is_term.push(term)
+        max_code1.push(shifted)
+        i = i + 1
+    }
+
+    let min_codes = Vec.with_capacity<u32>(33)
+    let max_codes = Vec.with_capacity<u32>(33)
+    min_codes.push(0u32)
+    max_codes.push(0u32)
+    let cl_i: u64 = 1
+    while cl_i <= 32 {
+        let base = off2 + (cl_i - 1) * 8
+        let mn = load_u32_be_slice(hrec, base)
+        let mx = load_u32_be_slice(hrec, base + 4)
+        let shift = (32 - cl_i).to_u32()
+        min_codes.push(mn << shift)
+        max_codes.push(((mx + 1u32) << shift) - 1u32)
+        cl_i = cl_i + 1
+    }
+
+    let dict_bytes = Vec.new<Vec<u8>>()
+    let dict_flags = Vec.new<bool>()
+    let dict_loaded = Vec.new<bool>()
+    let cdic_bits: u64 = 0
+    let ci: u64 = 1
+    while ci < huff_cnt {
+        let rec_idx = huff_off + ci
+        let cs = offsets[rec_idx]
+        let ce = if rec_idx + 1 < offsets.len() { offsets[rec_idx + 1] } else { bytes.len() }
+        if cs + 16 > ce || ce > bytes.len() { return Option.None }
+        let crec = bytes[cs..ce]
+        if crec[0] != 67 || crec[1] != 68 || crec[2] != 73 || crec[3] != 67 { return Option.None } // "CDIC"
+        let hdr_len = load_u32_be_slice(crec, 4).to_u64()
+        let phrases = load_u32_be_slice(crec, 8).to_u64()
+        let bits = load_u32_be_slice(crec, 12).to_u64()
+        if ci == 1 { cdic_bits = bits }
+        let n_entries = 1u64 << bits
+        let entry_cap = if phrases < n_entries { phrases } else { n_entries }
+        if hdr_len + entry_cap * 2 > crec.len() { return Option.None }
+        let ei: u64 = 0
+        while ei < entry_cap {
+            let eoff = load_u16_be_slice(crec, hdr_len + ei * 2).to_u64()
+            let pos = hdr_len + eoff
+            if pos + 2 > crec.len() {
+                dict_bytes.push(Vec.new<u8>())
+                dict_flags.push(true)
+                dict_loaded.push(true)
+            } else {
+                let dlen_raw = load_u16_be_slice(crec, pos)
+                let flag = (dlen_raw & 0x8000u16) != 0u16
+                let dlen = (dlen_raw & 0x7FFFu16).to_u64()
+                let data_start = pos + 2
+                let data_end = if data_start + dlen <= crec.len() { data_start + dlen } else { crec.len() }
+                let copy = Vec.with_capacity<u8>(data_end - data_start)
+                let k = data_start
+                while k < data_end { copy.push(crec[k]); k = k + 1 }
+                dict_bytes.push(move copy)
+                dict_flags.push(flag)
+                dict_loaded.push(flag)
+            }
+            ei = ei + 1
+        }
+        ci = ci + 1
+    }
+
+    Option.Some(HuffDict {
+        code_len: move code_len,
+        is_term: move is_term,
+        max_code1: move max_code1,
+        min_codes: move min_codes,
+        max_codes: move max_codes,
+        cdic_bits: cdic_bits,
+        dict_bytes: move dict_bytes,
+        dict_flags: move dict_flags,
+        dict_loaded: move dict_loaded,
+    })
+}
+
+fn huff_unpack(src: [u8], hd: HuffDict, mut out: std.bytes.Bytes, depth: u64) -> bool {
+    if depth > 32 || src.is_empty() { return false }
+    let total_bits = src.len() * 8
+    let bit_pos: u64 = 0
+    while bit_pos + 1 <= total_bits {
+        let word64 = load_u64_be_padded(src, bit_pos)
+        let code32 = (word64 >> 32).to_u32()
+        let top8 = (code32 >> 24).to_u64()
+        let cl = hd.code_len[top8].to_u64()
+        let maxc = hd.max_code1[top8]
+        if !hd.is_term[top8] {
+            while cl < 32 && code32 < hd.min_codes[cl] {
+                cl = cl + 1
+            }
+            if cl == 0 || cl > 32 { return false }
+            maxc = hd.max_codes[cl]
+        } else if cl == 0 {
+            return false
+        }
+        if bit_pos + cl > total_bits { break }
+        bit_pos = bit_pos + cl
+        let idx = ((maxc - code32) >> (32u32 - cl.to_u32())).to_u64()
+        if idx >= hd.dict_bytes.len() { return false }
+        if !hd.dict_flags[idx] {
+            let sub = std.bytes.Bytes.new()
+            let ok = huff_unpack(hd.dict_bytes[idx].view_of(), hd, mut sub, depth + 1)
+            if !ok { return false }
+            out.push_bytes(sub.view_of())
+        } else {
+            out.push_bytes(hd.dict_bytes[idx].view_of())
+        }
+    }
+    true
+}
+
+pub fn mobi_extract_chapters(book: MobiBook) -> Vec<(str, str)> {
+    let out = Vec.new<(str, str)>()
+    let html = book.html
+    if html.is_empty() { return out }
+    let low = std.text.ascii_lower_str(html)
+    let parts = Vec.new<str>()
+    let cursor: u64 = 0
+    while cursor < html.len() {
+        let tail = low[cursor..low.len()]
+        let found: Option<u64> = try { Option.Some(tail.find("<mbp:pagebreak")?) } catch { _ => Option.None }
+        match found {
+            Option.Some(rel) => {
+                let seg = html[cursor..(cursor + rel)].trim()
+                if !seg.is_empty() { parts.push(seg.clone()) }
+                let after = cursor + rel
+                let gt_tail = low[after..low.len()]
+                let gt: Option<u64> = try { Option.Some(gt_tail.find(">")?) } catch { _ => Option.None }
+                cursor = match gt {
+                    Option.Some(gp) => after + gp + 1,
+                    Option.None => html.len(),
+                }
+            }
+            Option.None => {
+                let seg = html[cursor..html.len()].trim()
+                if !seg.is_empty() { parts.push(seg.clone()) }
+                cursor = html.len()
+            }
+        }
+    }
+    if parts.is_empty() {
+        parts.push(html.clone())
+    }
+    let pi: u64 = 0
+    while pi < parts.len() {
+        let frag = parts[pi]
+        let fl = std.text.ascii_lower_str(frag)
+        let title = ""
+        let h_tags = Vec.new<str>()
+        h_tags.push("<h1")
+        h_tags.push("<h2")
+        h_tags.push("<h3")
+        let hi: u64 = 0
+        while hi < h_tags.len() && title.is_empty() {
+            let tag = h_tags[hi]
+            let pos: Option<u64> = try { Option.Some(fl.find(tag)?) } catch { _ => Option.None }
+            if pos is Option.Some(p) {
+                let gt: Option<u64> = try { Option.Some(fl[p..fl.len()].find(">")?) } catch { _ => Option.None }
+                if gt is Option.Some(gp) {
+                    let s = p + gp + 1
+                    let close = if hi == 0 { "</h1>" } else if hi == 1 { "</h2>" } else { "</h3>" }
+                    let ep: Option<u64> = try { Option.Some(fl[s..fl.len()].find(close)?) } catch { _ => Option.None }
+                    if ep is Option.Some(e) {
+                        let raw_t = caliblood.xml.xhtml_to_text(frag[s..(s + e)]).trim()
+                        if !raw_t.is_empty() { title = raw_t.clone() }
+                    }
+                }
+            }
+            hi = hi + 1
+        }
+        if title.is_empty() {
+            title = if pi == 0 && !book.metadata.title.is_empty() { book.metadata.title.clone() } else { "Chapter ${pi + 1}" }
+        }
+        out.push((title, frag.clone()))
+        pi = pi + 1
+    }
+    out
+}
+
+pub fn mobi_toc_labels(book: MobiBook) -> Vec<str> {
+    let chs = mobi_extract_chapters(book)
+    let out = Vec.with_capacity<str>(chs.len())
+    let i: u64 = 0
+    while i < chs.len() {
+        let (t, _) = chs[i]
+        out.push(t.clone())
+        i = i + 1
+    }
+    out
+}
+
 fn load_u16_be_slice(data: [u8], at: u64) -> u16 {
     ((data[at].to_u16()) << 8) | data[at + 1].to_u16()
 }
@@ -201,6 +449,8 @@ pub fn MobiBook.open(bytes: [u8]) -> MobiBook fails { MobiError } {
     let extra_flags: u16 = 0
     let is_azw3 = false
     let cover_offset: i64 = -1
+    let huff_rec_off: u64 = 0
+    let huff_rec_cnt: u64 = 0
 
     // Parse MOBI header if present at rec0[16..20] == "MOBI"
     if rec0.len() >= 132 && rec0[16] == 77 && rec0[17] == 79 && rec0[18] == 66 && rec0[19] == 73 {
@@ -218,6 +468,8 @@ pub fn MobiBook.open(bytes: [u8]) -> MobiBook fails { MobiError } {
         if img_idx > 0 && img_idx < num_records {
             first_image_idx = img_idx
         }
+        huff_rec_off = load_u32_be_slice(rec0, 112).to_u64()
+        huff_rec_cnt = load_u32_be_slice(rec0, 116).to_u64()
         let exth_flags = load_u32_be_slice(rec0, 128)
         if mobi_hdr_len >= 244 && rec0.len() >= 244 {
             extra_flags = load_u16_be_slice(rec0, 242)
@@ -266,6 +518,11 @@ pub fn MobiBook.open(bytes: [u8]) -> MobiBook fails { MobiError } {
     }
 
     // Decompress text records
+    let huff_opt: Option<HuffDict> = if compression == 17480 {
+        parse_huff_cdic(bytes, offsets.view_of(), huff_rec_off, huff_rec_cnt)
+    } else {
+        Option.None
+    }
     let text_buf = std.bytes.Bytes.new()
     let ti: u64 = 1
     while ti <= text_rec_count && ti < num_records {
@@ -281,8 +538,15 @@ pub fn MobiBook.open(bytes: [u8]) -> MobiBook fails { MobiError } {
                 let dec = decompress_palmdoc(trimmed)
                 text_buf.push_bytes(dec.view_of())
             } else if compression == 17480 {
-                // HUFF/CDIC not yet implemented; fail cleanly
-                fail MobiError.UnsupportedCompression { code: compression }
+                match huff_opt {
+                    Option.Some(hd) => {
+                        let ok = huff_unpack(trimmed, hd, mut text_buf, 0u64)
+                        if !ok {
+                            fail MobiError.BadFormat { msg: "corrupt HUFF/CDIC stream in text record $ti" }
+                        }
+                    }
+                    Option.None => fail MobiError.UnsupportedCompression { code: compression },
+                }
             } else {
                 fail MobiError.UnsupportedCompression { code: compression }
             }

@@ -2,7 +2,24 @@
 
 Caliblood is a compact native binary that any desktop, mobile, TUI, or web ebook reader frontend (Rust, Tauri, Electron, Flutter, GPUI, Python, Go, Node.js) can invoke via subprocess with structured **JSON** output. `calibredb` uses an embedded pure-Blood SQLite engine and no external `sqlite3` binary.
 
-Supported input formats: **`EPUB 2/3`**, **`KFX` (Ion 1.0)**, **`AZW3 / KF8`**, **`MOBI`**, **`CBZ`**, **`TXT`**, **`Markdown`**, **`HTML`**.
+Supported input formats: **`EPUB 2/3`**, **`KFX` (Ion 1.0)**, **`AZW3 / KF8`**, **`MOBI`** (incl. PalmDOC LZ77 & HUFF/CDIC), **`CBZ`**, **`TXT`**, **`Markdown`**, **`HTML`**.
+
+## Error Envelopes & Exit Codes
+
+When `--json` is supplied on reader commands (`toc`, `chapter`, etc.), runtime/parse errors are emitted to **stderr** as a single JSON line:
+
+```json
+{"error":true,"code":"PARSE_ERROR","message":"Failed to parse MOBI/AZW3: book.mobi"}
+```
+
+Standard error codes:
+- `PARSE_ERROR` — malformed or unreadable container/stream
+- `DRM_PROTECTED` — encrypted ebook (unsupported)
+- `OUT_OF_RANGE` — chapter index out of bounds
+- `IO_ERROR` — file read/write failure
+- `BAD_ARG` — missing or invalid CLI arguments
+
+Exit status is `0` on normal CLI completion and non-zero on unhandled I/O or fatal errors.
 
 ## 0. `inspect <path> [--json]`
 
@@ -116,6 +133,8 @@ caliblood meta book.epub --get-cover cover.jpg
 ```powershell
 caliblood toc book.epub --json
 caliblood toc book.kfx  --json
+caliblood toc book.azw3 --json
+caliblood toc book.mobi --json
 ```
 
 ### Response

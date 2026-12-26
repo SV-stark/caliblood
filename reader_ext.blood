@@ -89,19 +89,65 @@ pub fn validate_epub(move raw: Vec<u8>) -> ValidationReport {
             }
             si = si + 1
         }
-        // Check manifest files exist
+        // Check manifest files exist, duplicate IDs, and path-traversal safety
+        let seen_ids = Vec.new<str>()
         let mi: u64 = 0
         while mi < book.manifest.len() {
-            let resolved = caliblood.epub.resolve_href(book.opf_dir, book.manifest[mi].href)
-            if book.archive.find_entry(resolved).is_none() {
+            let item = book.manifest[mi]
+            let dup = false
+            let di: u64 = 0
+            while di < seen_ids.len() {
+                if seen_ids[di] == item.id { dup = true; break }
+                di = di + 1
+            }
+            if dup {
+                issues.push(Issue { severity: "error", code: "MANIFEST_DUP_ID", message: "duplicate manifest item id: ${item.id}" })
+                errs = errs + 1
+            } else {
+                seen_ids.push(item.id.clone())
+            }
+            let resolved = caliblood.epub.resolve_href(book.opf_dir, item.href)
+            if resolved.starts_with("/") || resolved.contains("../") || item.href.contains("..\\") {
+                issues.push(Issue { severity: "error", code: "ZIP_PATH_TRAVERSAL", message: "unsafe manifest href: ${item.href}" })
+                errs = errs + 1
+            } else if book.archive.find_entry(resolved).is_none() {
                 issues.push(Issue { severity: "warning", code: "MANIFEST_MISSING_FILE", message: "manifest file missing: $resolved" })
                 warns = warns + 1
             }
             mi = mi + 1
         }
+        // Check ZIP entry path-traversal safety
+        let ei: u64 = 0
+        while ei < book.archive.entries.len() {
+            let en = book.archive.entries[ei].name
+            if en.starts_with("/") || en.contains("../") || en.contains("..\\") {
+                issues.push(Issue { severity: "error", code: "ZIP_PATH_TRAVERSAL", message: "unsafe ZIP entry path: $en" })
+                errs = errs + 1
+            }
+            ei = ei + 1
+        }
+        // Check TOC entries exist in archive (stripping #fragment)
         if book.toc.is_empty() {
             issues.push(Issue { severity: "warning", code: "TOC_EMPTY", message: "no Table of Contents entries found" })
             warns = warns + 1
+        } else {
+            let ti: u64 = 0
+            while ti < book.toc.len() {
+                let raw_href = book.toc[ti].href
+                let frag_pos: Option<u64> = try { Option.Some(raw_href.find("#")?) } catch { _ => Option.None }
+                let base_href = match frag_pos {
+                    Option.Some(hp) => raw_href[0..hp].clone(),
+                    Option.None => raw_href.clone(),
+                }
+                if !base_href.is_empty() && !base_href.starts_with("http") {
+                    let target = caliblood.epub.resolve_href(book.opf_dir, base_href)
+                    if book.archive.find_entry(target).is_none() {
+                        issues.push(Issue { severity: "warning", code: "TOC_BROKEN_HREF", message: "TOC target missing from archive: $raw_href" })
+                        warns = warns + 1
+                    }
+                }
+                ti = ti + 1
+            }
         }
     }
 
@@ -385,4 +431,44 @@ test "analytics and rag chunking" {
     assert a.chapters[0].cfi == "epubcfi(/6/2!/4/2/1:0)"
     let chunks = chunk_for_rag(chs, 10u64)
     assert chunks.len() >= 2
+}
+
+test "validate_epub rejects truncated zip cleanly" {
+    let bad = Vec.new<u8>()
+    bad.push(80u8); bad.push(75u8); bad.push(3u8); bad.push(4u8)
+    let report = validate_epub(move bad)
+    assert !report.valid
+    assert report.errors >= 1
+}
+
+test "mobi rejects truncated pdb header cleanly" {
+    let bad = Vec.new<u8>()
+    bad.push(65u8); bad.push(66u8); bad.push(67u8)
+    let rejected = try {
+        let _ = caliblood.mobi.MobiBook.open(bad.view_of())?
+        false
+    } catch {
+        _ => true,
+    }
+    assert rejected
+}
+
+test "kfx rejects garbage header cleanly" {
+    let bad = Vec.new<u8>()
+    bad.push(0x00u8); bad.push(0x01u8); bad.push(0x02u8); bad.push(0x03u8)
+    assert !caliblood.kfx.is_kfx(bad.view_of())
+    let rejected = try {
+        let _ = caliblood.kfx.KfxBook.open(bad.view_of())?
+        false
+    } catch {
+        _ => true,
+    }
+    assert rejected
+}
+
+test "xml tolerates malformed entities and unclosed tags" {
+    let evs = caliblood.xml.parse("<p>Hello &badent; <br>unclosed")
+    assert !evs.is_empty()
+    let txt = caliblood.xml.xhtml_to_text("<p>A &amp; B <b>bold")
+    assert txt.contains("A & B")
 }

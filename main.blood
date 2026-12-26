@@ -11,6 +11,14 @@ fn format_epub_err(e: caliblood.epub.EpubError) -> str {
     }
 }
 
+fn emit_err(json_out: bool, code: str, msg: str) needs { std.sys.Stdio } {
+    if json_out {
+        std.sys.Stdio.eprintln("{\"error\":true,\"code\":${caliblood.api.json_quote(code)},\"message\":${caliblood.api.json_quote(msg)}}")
+    } else {
+        std.sys.Stdio.eprintln(msg)
+    }
+}
+
 fn writeln(s: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
     std.sys.Stdio.write_out("$s\n")?
 }
@@ -1144,9 +1152,10 @@ fn cmd_toc(args: Vec<str>) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.I
     let data = try { std.sys.Fs.read(path)? } catch {
         std.sys.IoError { .. } => { std.sys.Stdio.eprintln("Failed to read file: $path"); return () }
     }
-    if caliblood.kfx.is_kfx(data.view_of()) || std.text.ascii_lower_str(path).ends_with(".kfx") {
+    let low_path = std.text.ascii_lower_str(path)
+    if caliblood.kfx.is_kfx(data.view_of()) || low_path.ends_with(".kfx") {
         let kbook = try { caliblood.kfx.KfxBook.open(data.view_of())? } catch {
-            _ => { std.sys.Stdio.eprintln("Failed to parse KFX: $path"); return () }
+            _ => { emit_err(json_out, "PARSE_ERROR", "Failed to parse KFX: $path"); return () }
         }
         if json_out {
             writeln(caliblood.api.kfx_toc_json(kbook))?
@@ -1154,6 +1163,32 @@ fn cmd_toc(args: Vec<str>) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.I
             let i = 0
             while i < kbook.toc_labels.len() {
                 writeln("[$i] ${kbook.toc_labels[i]}")?
+                i = i + 1
+            }
+        }
+        return ()
+    }
+    if caliblood.mobi.is_mobi_or_azw3(data.view_of()) || low_path.ends_with(".mobi") || low_path.ends_with(".azw3") || low_path.ends_with(".prc") {
+        let mbook = try { caliblood.mobi.MobiBook.open(data.view_of())? } catch {
+            caliblood.mobi.MobiError.DrmProtected => { emit_err(json_out, "DRM_PROTECTED", "MOBI/AZW3 file is DRM-protected: $path"); return () }
+            _ => { emit_err(json_out, "PARSE_ERROR", "Failed to parse MOBI/AZW3: $path"); return () }
+        }
+        let labels = caliblood.mobi.mobi_toc_labels(mbook)
+        if json_out {
+            let out = std.bytes.Bytes.new()
+            out.push_byte(91)
+            let i: u64 = 0
+            while i < labels.len() {
+                if i > 0 { out.push_byte(44) }
+                out.push_str("{\"index\":$i,\"label\":${caliblood.api.json_quote(labels[i])},\"href\":\"#chapter-$i\"}")
+                i = i + 1
+            }
+            out.push_byte(93)
+            writeln(try { out.to_str()? } catch { std.Malformed { .. } => "[]" })?
+        } else {
+            let i: u64 = 0
+            while i < labels.len() {
+                writeln("[$i] ${labels[i]}")?
                 i = i + 1
             }
         }
@@ -1270,12 +1305,13 @@ fn cmd_chapter(args: Vec<str>) needs { std.sys.Fs, std.sys.Stdio } fails { std.s
             return ()
         }
     }
-    if caliblood.kfx.is_kfx(data.view_of()) || std.text.ascii_lower_str(path).ends_with(".kfx") {
+    let ch_low_path = std.text.ascii_lower_str(path)
+    if caliblood.kfx.is_kfx(data.view_of()) || ch_low_path.ends_with(".kfx") {
         let kbook = try { caliblood.kfx.KfxBook.open(data.view_of())? } catch {
-            _ => { std.sys.Stdio.eprintln("Failed to parse KFX: $path"); return () }
+            _ => { emit_err(mode == "json", "PARSE_ERROR", "Failed to parse KFX: $path"); return () }
         }
         if idx >= kbook.chapters.len() {
-            std.sys.Stdio.eprintln("Chapter index out of range: $idx")
+            emit_err(mode == "json", "OUT_OF_RANGE", "Chapter index out of range: $idx")
             return ()
         }
         let ch = kbook.chapters[idx]
@@ -1288,6 +1324,28 @@ fn cmd_chapter(args: Vec<str>) needs { std.sys.Fs, std.sys.Stdio } fails { std.s
             writeln("<h1>${caliblood.xml.escape_xml(ch.title)}</h1>\n<p>${caliblood.xml.escape_xml(txt)}</p>")?
         } else {
             writeln(txt)?
+        }
+        return ()
+    }
+    if caliblood.mobi.is_mobi_or_azw3(data.view_of()) || ch_low_path.ends_with(".mobi") || ch_low_path.ends_with(".azw3") || ch_low_path.ends_with(".prc") {
+        let mbook = try { caliblood.mobi.MobiBook.open(data.view_of())? } catch {
+            caliblood.mobi.MobiError.DrmProtected => { emit_err(mode == "json", "DRM_PROTECTED", "MOBI/AZW3 file is DRM-protected: $path"); return () }
+            _ => { emit_err(mode == "json", "PARSE_ERROR", "Failed to parse MOBI/AZW3: $path"); return () }
+        }
+        let chs = caliblood.mobi.mobi_extract_chapters(mbook)
+        if idx >= chs.len() {
+            emit_err(mode == "json", "OUT_OF_RANGE", "Chapter index out of range: $idx")
+            return ()
+        }
+        let (title, html_frag) = chs[idx]
+        let mfmt = if mbook.is_azw3 { "azw3" } else { "mobi" }
+        let content = if mode == "html" { html_frag.clone() }
+            else if mode == "md" { caliblood.xml.xhtml_to_markdown(html_frag) }
+            else { caliblood.xml.xhtml_to_text(html_frag) }
+        if mode == "json" {
+            writeln("{\"index\":$idx,\"title\":${caliblood.api.json_quote(title)},\"format\":${caliblood.api.json_quote(mfmt)},\"content\":${caliblood.api.json_quote(content)}}")?
+        } else {
+            writeln(content)?
         }
         return ()
     }
@@ -1636,13 +1694,36 @@ fn cmd_calibredb(args: Vec<str>) needs { std.sys.Env, std.sys.Fs, std.sys.Clock,
                 return ()
             }
             caliblood.calibredb.cmd_add(lib_path, pos[0], title_opt, authors_raw)?
+        } else if sub == "add_empty" {
+            caliblood.calibredb.cmd_add_empty(lib_path, title_opt, authors_raw)?
+        } else if sub == "set_custom" {
+            if pos.len() < 3 {
+                std.sys.Stdio.eprintln("calibredb set_custom: usage: set_custom <id> <label> <value>")
+                return ()
+            }
+            let id = try { std.num.parse_u64(pos[0])? } catch { _ => 0 }
+            caliblood.calibredb.cmd_set_custom(lib_path, id, pos[1], pos[2])?
         } else if sub == "remove" {
             if pos.is_empty() {
                 std.sys.Stdio.eprintln("calibredb remove: missing <id>")
                 return ()
             }
-            let id = try { std.num.parse_u64(pos[0])? } catch { _ => 0 }
-            caliblood.calibredb.cmd_remove(lib_path, id)?
+            let ids = Vec.new<u64>()
+            let ri: u64 = 0
+            while ri < pos.len() {
+                let parts = pos[ri].split(",")
+                let pi: u64 = 0
+                while pi < parts.len() {
+                    let s = parts[pi].trim()
+                    if !s.is_empty() {
+                        let id = try { std.num.parse_u64(s)? } catch { _ => 0 }
+                        if id > 0 { ids.push(id) }
+                    }
+                    pi = pi + 1
+                }
+                ri = ri + 1
+            }
+            caliblood.calibredb.cmd_remove_many(lib_path, ids)?
         } else if sub == "add_format" {
             if pos.len() < 2 {
                 std.sys.Stdio.eprintln("calibredb add_format: usage: add_format <id> <file>")
