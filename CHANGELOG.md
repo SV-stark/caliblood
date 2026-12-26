@@ -5,10 +5,10 @@ All notable changes to **`caliblood`** will be documented in this file.
 ## [0.6.0] - 2026-12-26
 
 ### Added
-- **Embedded pure-Blood SQLite backend** (`calibredb.blood`) — replaced the external `sqlite3` CLI with the `bsqlite` package (all database access now runs in-process in Blood); automatic compatibility rewrite of stock Calibre multi-`WHEN` `CASE` triggers appends no data loss (pads in place, rejects WAL).
-- **Safe library writes** — timestamped `metadata.db` snapshots in `<library>/.caliblood-backups/` before every mutation plus `latest.bak`; `restore_database`; full book/format `remove` including custom-column link tables; trigger-preserving `set_metadata`, `add`, `add_format`, `remove_format`.
-- **Calibre search query engine** (`search_query.blood`) — tokenizer/parser/translator supporting free text, field ops, exact/word/comparison matches, quoted phrases, `AND`/`OR`/`NOT`, parentheses, and custom columns; 4 unit tests.
-- **Expanded `calibredb`** — `list --fields/--offset/--ascending/--descending` multi-sort, `list_formats`, `clone` (recursive library copy), `catalog` (CSV/JSON/BibTeX, stdout or `-o`), `fts_index` / `fts_search` (sidecar `.caliblood/fts.db` FTS5 index over EPUB/MOBI/AZW3/KFX/TXT/MD/HTML), `restore_database`, and full `set_metadata` field coverage (authors, tags, languages, rating, pubdate, identifiers, sorts).
+- **Embedded pure-Blood SQLite backend** (`calibredb.blood`) — replaced the external `sqlite3` CLI with the `bsqlite` package (all database access now runs in-process in Blood); automatic compatibility rewrite of stock Calibre multi-`WHEN` `CASE` triggers preserves stored trigger bytes in place (pads to original length, no data loss, rejects WAL). No `sqlite3` binary is needed.
+- **Safe library writes** — timestamped `metadata.db` snapshots in `<library>/.caliblood-backups/` before every mutation plus `latest.bak`; `restore_database` safety-backs up the current database before restoring and preserves the restored copy; full book/format `remove` including custom-column link tables; trigger-preserving `set_metadata`, `add`, `add_format`, `remove_format`.
+- **Calibre search query engine** (`search_query.blood`) — tokenizer/parser/translator supporting free text, field ops, exact/word/comparison matches, quoted phrases, `AND`/`OR`/`NOT`, parentheses, `*` wildcards, and custom columns; 4 unit tests.
+- **Expanded `calibredb`** — `list --fields/--offset/--ascending/--descending` multi-sort, `list_formats`, `clone` (recursive library copy), `catalog` (CSV/JSON/BibTeX, stdout or `-o`), `fts_index` / `fts_search` (sidecar `.caliblood/fts.db` FTS5 index over EPUB/MOBI/AZW3/KFX/TXT/MD/HTML; supports phrases, `AND`-joined terms, and `*` prefix terms), `restore_database`, and full `set_metadata` field coverage (authors, tags, languages, rating, pubdate, identifiers, sorts).
 - **CLI parity** — global and per-command `--help`, `--version`/`-V`, `--opt=value` normalization, hyphen/underscore command and option aliases, `CALIBRE_LIBRARY` fallback, clean stderr errors.
 - **`meta` extensions** — `--to-opf`, `--from-opf`, `--identifiers`, OPF identifier read/write in `epub.blood`, and cover extraction for MOBI/AZW3 (EXTH cover offset) and KFX.
 - **Pure-Blood MOBI/AZW3 writer** (`mobi_writer.blood`) — uncompressed PalmDOC/MOBI v6 with MOBI header, EXTH metadata, inline TOC, and cover image; wired into `convert` for EPUB/KFX/MOBI/TXT/MD/HTML → `.mobi`/`.azw3`, with metadata/cover override options; unit test.
@@ -16,6 +16,7 @@ All notable changes to **`caliblood`** will be documented in this file.
 - **`convert` metadata options** — `--tags`, `--language`, `--publisher`, `--isbn`, `--series`, `--index`, `--comments`, `--cover` across supported outputs; KFX output uses metadata overrides and covers.
 - **`inspect` command** — summarize a book file or Calibre library in text or JSON.
 - **Cross-platform release pipeline** — Linux/macOS/Windows build matrix with combined `SHA256SUMS.txt` and per-platform assets; `install.ps1` and `install.sh` installers with SHA-256 verification; README install section.
+- **Tests** — expanded to **22/22 passing** (`search_query`, `mobi_writer`, plus existing suites).
 
 ## [0.5.0] - 2026-12-24
 

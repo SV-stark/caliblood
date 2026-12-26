@@ -2,16 +2,17 @@
 
 A fast, pure-[Blood](https://github.com/anomalyco/blood) Calibre-compatible CLI toolkit for **EPUB** metadata, polishing, conversion, and **Calibre library (`metadata.db`)** management.
 
-Zero external C libraries required for EPUB/ZIP/XML processing — compiles to a single **~880 KB** native executable.
+Compiles to a single native executable. Zero external C libraries or `sqlite3` binary required — EPUB/ZIP/XML processing and the embedded SQLite engine are pure Blood.
 
 ## Features
 
 - **`calibredb`** — Manage Calibre libraries (`metadata.db` via embedded pure-Blood SQLite, no `sqlite3` CLI needed):
   - `list`, `search`, `show_metadata`, `set_metadata`, `add`, `remove`, `add_format`, `remove_format`, `backup_metadata`, `list_categories`, `custom_columns`, `saved_searches`, `check_library`, `export`, `embed_metadata`
   - `list_formats`, `catalog` (CSV / JSON / BibTeX), `restore_database`, `clone`, `fts_index`, `fts_search` (sidecar `.caliblood/fts.db` FTS5 full-text index)
-  - Calibre search syntax (`title:`, `author:`, `tags:`, `formats:`, `identifiers:`, `rating:>3`, `#custom`, `AND`/`OR`/`NOT`, parentheses, quoted phrases, `=`, `~`, `<`, `>`, `<=`, `>=`)
+  - Calibre search syntax (`title:`, `author:`, `tags:`, `formats:`, `identifiers:`, `rating:>3`, `#custom`, `AND`/`OR`/`NOT`, parentheses, quoted phrases, `=`, `~`, `<`, `>`, `<=`, `>=`, `*` wildcards)
   - Multi-column sorting, `--fields`, `--ascending`/`--descending`, `--offset`, `--limit`, and `--for-machine` JSON
-  - Safe writes: automatic timestamped backups in `<library>/.caliblood-backups/`, trigger-preserving transactions, and `restore_database`
+  - Safe writes: automatic timestamped backups in `<library>/.caliblood-backups/` before every mutation, trigger-preserving transactions, and `restore_database`
+  - Full-text search via the sidecar FTS5 index (`fts_index` / `fts_search`), supporting phrases, `AND`-joined terms, and `*` prefix terms
 - **`meta` (`ebook-meta` parity)** — Read and write full OPF 2/3 metadata (`title`, `title-sort`, `authors`, `author-sort`, `series`, `index`, `tags`, `isbn`, `identifiers`, `publisher`, `pubdate`, `language`, `comments`, `rating`), OPF import/export (`--from-opf`, `--to-opf`), plus cover extraction (`--get-cover` for EPUB/MOBI/AZW3/KFX) and replacement (`--cover`)
 - **`polish` (`ebook-polish` parity)** — Upgrade EPUB 2 → 3 (`--upgrade-epub3`/`--upgrade-book`), smarten punctuation (`--smarten`/`--smarten-punctuation`), strip unused archive files (`--remove-unused`), and replace covers (`--cover`)
 - **`convert` (`ebook-convert` core)** — Convert `EPUB/KFX/AZW3/MOBI ↔ TXT / MD / HTML / EPUB / KFX / MOBI / AZW3` and `CBZ → EPUB`, with metadata overrides (`--title`, `--authors`, `--tags`, `--language`, `--publisher`, `--isbn`, `--series`, `--index`, `--comments`, `--cover`)
@@ -26,7 +27,7 @@ Zero external C libraries required for EPUB/ZIP/XML processing — compiles to a
 
 ## Benchmark (Release vs `ebook-rs` 0.23.1)
 
-Measured on *Alice in Wonderland* EPUB3 (`956 KB`, `alice.txt` = `145,057 B`), 1 warmup + 5 timed runs:
+*Measured on v0.5.0 (before the embedded SQLite engine) on *Alice in Wonderland* EPUB3 (`956 KB`, `alice.txt` = `145,057 B`), 1 warmup + 5 timed runs:*
 
 | Metric | `caliblood` | `ebook-rs` | Ratio |
 | --- | --- | --- | --- |
