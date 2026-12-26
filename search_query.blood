@@ -1,0 +1,407 @@
+namespace caliblood.search_query
+
+// Calibre-compatible library search query language:
+//   title:alice author:carroll and not tags:scifi
+//   (series:"Lord of the Rings" or series:hobbit) pubdate:>=2000
+//   #mycolumn:value formats:EPUB identifiers:isbn:123
+// Translates a query into a SQLite WHERE-clause fragment over Calibre's metadata.db schema.
+
+pub struct CustomCol {
+    pub label: str
+    pub id: u64
+}
+
+enum Tok {
+    LParen
+    RParen
+    And
+    Or
+    Not
+    Term { field: str, op: str, value: str }
+}
+
+fn sql_lit(s: str) -> str {
+    s.replace("'", "''")
+}
+
+fn like_lit(s: str) -> str {
+    let out = std.bytes.Bytes.new()
+    let i: u64 = 0
+    while i < s.len() {
+        let b = s.byte(i)
+        if b == 92 { out.push_str("\\\\") }
+        else if b == 37 { out.push_str("\\%") }
+        else if b == 95 { out.push_str("\\_") }
+        else if b == 42 { out.push_byte(37) }
+        else if b == 39 { out.push_str("''") }
+        else { out.push_byte(b) }
+        i = i + 1
+    }
+    try { out.to_str()? } catch { std.Malformed { .. } => "" }
+}
+
+fn is_digit(b: u8) -> bool { b >= 48 && b <= 57 }
+
+fn is_number_like(s: str) -> bool {
+    if s.is_empty() { return false }
+    let i: u64 = 0
+    if s.byte(0) == 45 || s.byte(0) == 43 { i = 1 }
+    let digits: u64 = 0
+    let dots: u64 = 0
+    while i < s.len() {
+        let b = s.byte(i)
+        if is_digit(b) { digits = digits + 1 }
+        else if b == 46 { dots = dots + 1 }
+        else { return false }
+        i = i + 1
+    }
+    digits > 0 && dots <= 1
+}
+
+fn tokenize(q: str) -> Vec<Tok> {
+    let toks = Vec.new<Tok>()
+    let i: u64 = 0
+    let n = q.len()
+    while i < n {
+        let b = q.byte(i)
+        if b == 32 || b == 9 || b == 10 || b == 13 { i = i + 1; continue }
+        if b == 40 { toks.push(Tok.LParen); i = i + 1; continue }
+        if b == 41 { toks.push(Tok.RParen); i = i + 1; continue }
+
+        let buf = std.bytes.Bytes.new()
+        let in_q = false
+        while i < n {
+            let c = q.byte(i)
+            if in_q {
+                if c == 34 { in_q = false; i = i + 1; continue }
+                if c == 92 && i + 1 < n {
+                    i = i + 1
+                    buf.push_byte(q.byte(i))
+                    i = i + 1
+                    continue
+                }
+                buf.push_byte(c)
+                i = i + 1
+                continue
+            }
+            if c == 34 { in_q = true; i = i + 1; continue }
+            if c == 32 || c == 9 || c == 10 || c == 13 || c == 40 || c == 41 { break }
+            buf.push_byte(c)
+            i = i + 1
+        }
+        let raw = try { buf.to_str()? } catch { std.Malformed { .. } => "" }
+        let low = std.text.ascii_lower_str(raw)
+        if low == "and" { toks.push(Tok.And) }
+        else if low == "or" { toks.push(Tok.Or) }
+        else if low == "not" { toks.push(Tok.Not) }
+        else if low == "true" { toks.push(Tok.Term { field: "", op: "true", value: "" }) }
+        else if low == "false" { toks.push(Tok.Term { field: "", op: "false", value: "" }) }
+        else {
+            // Split on the first ':' that is not the leading character
+            let colon: i64 = -1
+            let k: u64 = 1
+            while k < raw.len() {
+                if raw.byte(k) == 58 { colon = k.to_i64(); break }
+                k = k + 1
+            }
+            if colon > 0 {
+                let f = std.text.ascii_lower_str(raw[0..colon.to_u64()].clone().trim())
+                let rest = raw[(colon.to_u64() + 1)..raw.len()].clone()
+                let op = "contains"
+                if rest.starts_with(">=") { op = ">="; rest = rest[2..rest.len()].clone() }
+                else if rest.starts_with("<=") { op = "<="; rest = rest[2..rest.len()].clone() }
+                else if rest.starts_with("!=") { op = "!="; rest = rest[2..rest.len()].clone() }
+                else if rest.starts_with("=") { op = "="; rest = rest[1..rest.len()].clone() }
+                else if rest.starts_with(">") { op = ">"; rest = rest[1..rest.len()].clone() }
+                else if rest.starts_with("<") { op = "<"; rest = rest[1..rest.len()].clone() }
+                else if rest.starts_with("~") { op = "contains"; rest = rest[1..rest.len()].clone() }
+                if rest.is_empty() {
+                    toks.push(Tok.Term { field: "", op: "contains", value: raw.clone() })
+                } else {
+                    toks.push(Tok.Term { field: f, op: op, value: rest })
+                }
+            } else {
+                toks.push(Tok.Term { field: "", op: "contains", value: raw })
+            }
+        }
+    }
+    toks
+}
+
+struct Parser {
+    toks: Vec<Tok>,
+    pos: u64,
+    custom: Vec<CustomCol>,
+}
+
+fn multi_cmp(select_book_from: str, expr: str, op: str, value: str, numeric: bool) -> str {
+    let cmp = cmp_sql(expr, op, value, numeric)
+    "b.id IN (SELECT $select_book_from WHERE $cmp)"
+}
+
+fn cmp_sql(expr: str, op: str, value: str, numeric: bool) -> str {
+    let esc = like_lit(value)
+    let lit = sql_lit(value)
+    let numless = if numeric && is_number_like(value) { true } else { false }
+    if op == "contains" {
+        if numless {
+            "$expr = $value"
+        } else if numeric {
+            "CAST($expr AS TEXT) LIKE '%$esc%' ESCAPE '\\'"
+        } else {
+            "$expr LIKE '%$esc%' ESCAPE '\\'"
+        }
+    } else if op == "=" {
+        if numless { "$expr = $value" }
+        else if numeric { "CAST($expr AS TEXT) = '$lit' COLLATE NOCASE" }
+        else { "$expr = '$lit' COLLATE NOCASE" }
+    } else if op == "!=" {
+        if numless { "$expr != $value" }
+        else if numeric { "CAST($expr AS TEXT) != '$lit' COLLATE NOCASE" }
+        else { "$expr != '$lit' COLLATE NOCASE" }
+    } else if op == ">" || op == ">=" || op == "<" || op == "<=" {
+        if numless { "$expr $op $value" }
+        else { "$expr $op '$lit'" }
+    } else {
+        "1=0"
+    }
+}
+
+fn free_text_pred(value: str) -> str {
+    let esc = like_lit(value)
+    let cols = Vec.new<str>()
+    cols.push("b.title LIKE '%$esc%' ESCAPE '\\'")
+    cols.push("b.id IN (SELECT bal.book FROM books_authors_link bal JOIN authors a ON a.id = bal.author WHERE a.name LIKE '%$esc%' ESCAPE '\\')")
+    cols.push("b.id IN (SELECT btl.book FROM books_tags_link btl JOIN tags t ON t.id = btl.tag WHERE t.name LIKE '%$esc%' ESCAPE '\\')")
+    cols.push("b.id IN (SELECT bsl.book FROM books_series_link bsl JOIN series s ON s.id = bsl.series WHERE s.name LIKE '%$esc%' ESCAPE '\\')")
+    cols.push("b.id IN (SELECT bpl.book FROM books_publishers_link bpl JOIN publishers p ON p.id = bpl.publisher WHERE p.name LIKE '%$esc%' ESCAPE '\\')")
+    cols.push("b.id IN (SELECT idn.book FROM identifiers idn WHERE (idn.type || ':' || idn.val) LIKE '%$esc%' ESCAPE '\\')")
+    cols.push("b.id IN (SELECT c.book FROM comments c WHERE c.text LIKE '%$esc%' ESCAPE '\\')")
+    let out = std.bytes.Bytes.new()
+    out.push_byte(40)
+    let i: u64 = 0
+    while i < cols.len() {
+        if i > 0 { out.push_str(" OR ") }
+        out.push_str(cols[i])
+        i = i + 1
+    }
+    out.push_byte(41)
+    try { out.to_str()? } catch { std.Malformed { .. } => "1=0" }
+}
+
+fn single_col(field: str) -> Option<str> {
+    if field == "title" { Option.Some("b.title") }
+    else if field == "title_sort" || field == "sort" { Option.Some("b.sort") }
+    else if field == "id" { Option.Some("b.id") }
+    else if field == "pubdate" { Option.Some("b.pubdate") }
+    else if field == "timestamp" { Option.Some("b.timestamp") }
+    else if field == "last_modified" { Option.Some("b.last_modified") }
+    else if field == "series_index" { Option.Some("b.series_index") }
+    else if field == "path" { Option.Some("b.path") }
+    else if field == "uuid" { Option.Some("b.uuid") }
+    else if field == "has_cover" { Option.Some("b.has_cover") }
+    else if field == "rating" { Option.Some("COALESCE((SELECT r.rating FROM books_ratings_link brl JOIN ratings r ON r.id = brl.rating WHERE brl.book = b.id LIMIT 1), 0)") }
+    else { Option.None }
+}
+
+fn multi_pred(field: str, op: str, value: str) -> Option<str> {
+    let esc = like_lit(value)
+    let lit = sql_lit(value)
+    if field == "author" || field == "authors" || field == "author_sort" {
+        let expr = if field == "author_sort" { "a.sort" } else { "a.name" }
+        return Option.Some(multi_cmp("bal.book FROM books_authors_link bal JOIN authors a ON a.id = bal.author", expr, op, value, false))
+    }
+    if field == "tag" || field == "tags" {
+        return Option.Some(multi_cmp("btl.book FROM books_tags_link btl JOIN tags t ON t.id = btl.tag", "t.name", op, value, false))
+    }
+    if field == "series" {
+        return Option.Some(multi_cmp("bsl.book FROM books_series_link bsl JOIN series s ON s.id = bsl.series", "s.name", op, value, false))
+    }
+    if field == "publisher" || field == "publishers" {
+        return Option.Some(multi_cmp("bpl.book FROM books_publishers_link bpl JOIN publishers p ON p.id = bpl.publisher", "p.name", op, value, false))
+    }
+    if field == "language" || field == "languages" || field == "lang" {
+        return Option.Some(multi_cmp("bll.book FROM books_languages_link bll JOIN languages l ON l.id = bll.lang_code", "l.lang_code", op, value, false))
+    }
+    if field == "format" || field == "formats" {
+        return Option.Some(multi_cmp("d.book FROM data d", "d.format", op, value, false))
+    }
+    if field == "identifier" || field == "identifiers" {
+        return Option.Some(multi_cmp("idn.book FROM identifiers idn", "(idn.type || ':' || idn.val)", op, value, false))
+    }
+    if field == "comment" || field == "comments" || field == "description" {
+        return Option.Some(multi_cmp("c.book FROM comments c", "c.text", op, value, false))
+    }
+    // Known identifier types: isbn, asin, doi, goodreads, google, amazon, mobi-asin
+    if field == "isbn" || field == "asin" || field == "doi" || field == "goodreads" || field == "google" || field == "amazon" || field == "mobi-asin" {
+        let t = sql_lit(field)
+        let cmp = cmp_sql("idn.val", op, value, false)
+        return Option.Some("b.id IN (SELECT idn.book FROM identifiers idn WHERE idn.type = '$t' AND $cmp)")
+    }
+    Option.None
+}
+
+fn custom_pred(custom: Vec<CustomCol>, field: str, op: str, value: str) -> str {
+    if !field.starts_with("#") { return "0=1" }
+    let label = field[1..field.len()].clone()
+    let id: i64 = -1
+    let i: u64 = 0
+    while i < custom.len() {
+        if std.text.ascii_lower_str(custom[i].label) == label {
+            id = custom[i].id.to_i64()
+            break
+        }
+        i = i + 1
+    }
+    if id < 0 { return "0=1" }
+    let idn = id.to_u64()
+    let cmp = cmp_sql("cc.value", op, value, false)
+    "b.id IN (SELECT l.book FROM books_custom_column_${idn}_link l JOIN custom_column_${idn} cc ON cc.id = l.value WHERE $cmp)"
+}
+
+fn pred_from_term(custom: Vec<CustomCol>, field: str, op: str, value: str) -> str {
+    if op == "true" { return "1=1" }
+    if op == "false" { return "1=0" }
+    if field.is_empty() { return free_text_pred(value) }
+    if field.starts_with("#") { return custom_pred(custom, field, op, value) }
+    match single_col(field) {
+        Option.Some(col) => {
+            let numeric = field == "id" || field == "rating" || field == "series_index" || field == "has_cover"
+            return cmp_sql(col, op, value, numeric)
+        }
+        Option.None => {}
+    }
+    match multi_pred(field, op, value) {
+        Option.Some(expr) => return expr,
+        Option.None => {}
+    }
+    // Unknown field: treat the whole term as free text
+    free_text_pred(value)
+}
+
+fn parse_primary(mut p: Parser) -> str {
+    if p.pos >= p.toks.len() { return "1=1" }
+    match p.toks[p.pos] {
+        Tok.LParen => {
+            p.pos = p.pos + 1
+            let inner = parse_or(mut p)
+            if p.pos < p.toks.len() {
+                if p.toks[p.pos] is Tok.RParen { p.pos = p.pos + 1 }
+            }
+            return "($inner)"
+        }
+        Tok.RParen => {
+            p.pos = p.pos + 1
+            return "1=1"
+        }
+        Tok.Term { field, op, value } => {
+            p.pos = p.pos + 1
+            return pred_from_term(p.custom, field, op, value)
+        }
+        Tok.And => { p.pos = p.pos + 1; return parse_primary(mut p) }
+        Tok.Or => { p.pos = p.pos + 1; return parse_primary(mut p) }
+        Tok.Not => { p.pos = p.pos + 1; return parse_primary(mut p) }
+    }
+}
+
+fn parse_not(mut p: Parser) -> str {
+    if p.pos < p.toks.len() {
+        if p.toks[p.pos] is Tok.Not {
+            p.pos = p.pos + 1
+            let inner = parse_not(mut p)
+            return "NOT ($inner)"
+        }
+    }
+    parse_primary(mut p)
+}
+
+fn closes_expr(tok: Tok) -> bool {
+    match tok {
+        Tok.RParen => true,
+        Tok.Or => true,
+        _ => false,
+    }
+}
+
+fn parse_and(mut p: Parser) -> str {
+    let out = parse_not(mut p)
+    let had = false
+    while p.pos < p.toks.len() {
+        if p.toks[p.pos] is Tok.And {
+            p.pos = p.pos + 1
+            let rhs = parse_not(mut p)
+            out = "($out AND $rhs)"
+            had = true
+            continue
+        }
+        if closes_expr(p.toks[p.pos]) { break }
+        // implicit AND
+        let rhs = parse_not(mut p)
+        out = "($out AND $rhs)"
+        had = true
+    }
+    out
+}
+
+fn parse_or(mut p: Parser) -> str {
+    let out = parse_and(mut p)
+    while p.pos < p.toks.len() {
+        if p.toks[p.pos] is Tok.Or {
+            p.pos = p.pos + 1
+            let rhs = parse_and(mut p)
+            out = "($out OR $rhs)"
+            continue
+        }
+        break
+    }
+    out
+}
+
+/// Translate a Calibre-style query into a SQLite WHERE-clause expression.
+pub fn translate(query: str, custom: Vec<CustomCol>) -> str {
+    let toks = tokenize(query)
+    if toks.is_empty() {
+        return "1=1"
+    }
+    let p = Parser { toks: move toks, pos: 0, custom: custom.clone() }
+    let expr = parse_or(mut p)
+    if expr.is_empty() { "1=1" } else { expr }
+}
+
+test "translate free text and boolean fields" {
+    let none = Vec.new<CustomCol>()
+    let q1 = translate("alice", none)
+    assert q1.contains("b.title LIKE '%alice%'")
+    assert q1.contains("a.name LIKE '%alice%'")
+    let q2 = translate("title:rabbit author:carroll", none)
+    assert q2.contains("b.title LIKE '%rabbit%'")
+    assert q2.contains("a.name LIKE '%carroll%'")
+    assert q2.contains(" AND ")
+}
+
+test "translate exact, comparison, parentheses and not" {
+    let none = Vec.new<CustomCol>()
+    let q = translate("(title:=Alice or tags:fantasy) and not rating:<4", none)
+    assert q.contains("b.title = 'Alice' COLLATE NOCASE")
+    assert q.contains("t.name LIKE '%fantasy%'")
+    assert q.contains("NOT (")
+    assert q.contains("COALESCE((SELECT r.rating")
+    assert q.contains(" >= 4") || q.contains(" < 4")
+}
+
+test "translate empty query and quoted phrase" {
+    let none = Vec.new<CustomCol>()
+    assert translate("", none) == "1=1"
+    let q = translate("title:\"Alice in Wonderland\"", none)
+    assert q.contains("b.title LIKE '%Alice in Wonderland%'")
+}
+
+test "translate formats, identifiers and custom columns" {
+    let custom = Vec.new<CustomCol>()
+    custom.push(CustomCol { label: "mycol", id: 3 })
+    let q = translate("formats:EPUB identifiers:isbn:123 #mycol:hello", custom)
+    assert q.contains("d.format LIKE '%EPUB%'")
+    assert q.contains("(idn.type || ':' || idn.val) LIKE '%isbn:123%'")
+    assert q.contains("books_custom_column_3_link")
+    assert q.contains("cc.value LIKE '%hello%'")
+}

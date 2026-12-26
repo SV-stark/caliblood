@@ -1,8 +1,34 @@
 # `caliblood` Reader Backend API
 
-`caliblood` is a small (~0.9 MB), fast (~55–95 ms cold per book) native binary that any desktop, mobile, TUI, or web ebook reader frontend (Rust, Tauri, Electron, Flutter, GPUI, Python, Go, Node.js) can invoke via subprocess with structured **JSON** output.
+Caliblood is a compact native binary that any desktop, mobile, TUI, or web ebook reader frontend (Rust, Tauri, Electron, Flutter, GPUI, Python, Go, Node.js) can invoke via subprocess with structured **JSON** output. `calibredb` uses an embedded pure-Blood SQLite engine and no external `sqlite3` binary.
 
-Supported input formats: **`EPUB 2/3`**, **`KFX` (Ion 1.0)**, **`AZW3 / KF8`**, **`MOBI`**, **`CBZ`**, **`TXT`**, **`Markdown`**.
+Supported input formats: **`EPUB 2/3`**, **`KFX` (Ion 1.0)**, **`AZW3 / KF8`**, **`MOBI`**, **`CBZ`**, **`TXT`**, **`Markdown`**, **`HTML`**.
+
+## 0. `inspect <path> [--json]`
+
+Summarize a book file or a Calibre library in one call.
+
+```powershell
+caliblood inspect book.epub --json
+caliblood inspect "C:\Users\you\Calibre Library" --json
+```
+
+Library response:
+```json
+{
+  "kind": "library",
+  "path": "C:\\Users\\you\\Calibre Library",
+  "books": 12,
+  "authors": 9,
+  "tags": 20,
+  "series": 2,
+  "publishers": 7,
+  "formats": 18,
+  "format_kinds": 4
+}
+```
+
+Book responses reuse the format metadata JSON (`epub`/`kfx`/`mobi`) documented below; text files return `kind`, `path`, `bytes`, `lines`, `words`, and unknown binaries return `kind`, `path`, `bytes`.
 
 ---
 
@@ -149,7 +175,7 @@ Case-insensitive ASCII substring search with UTF-8-safe snippet boundaries.
 
 ## 5. Library Backend — `calibredb`
 
-All commands accept `--with-library <PATH>` (defaults to `$USERPROFILE\Calibre Library` / `$HOME/Calibre Library`). Requires `sqlite3` on `PATH`.
+All commands accept `--with-library <PATH>` (defaults to `CALIBRE_LIBRARY`, then `$USERPROFILE\Calibre Library` / `$HOME/Calibre Library`). Uses the embedded pure-Blood `bsqlite` engine — no external `sqlite3` binary is required.
 
 ```powershell
 # Machine-readable book list

@@ -17,6 +17,7 @@ pub struct Metadata {
     pub language: str
     pub identifier: str
     pub isbn: str
+    pub identifiers: Vec<str>
     pub publisher: str
     pub pubdate: str
     pub description: str
@@ -38,6 +39,7 @@ pub fn Metadata.empty() -> Metadata {
         language: "",
         identifier: "",
         isbn: "",
+        identifiers: Vec.new<str>(),
         publisher: "",
         pubdate: "",
         description: "",
@@ -58,6 +60,7 @@ pub struct MetaPatch {
     pub author_sort: Option<str>
     pub language: Option<str>
     pub isbn: Option<str>
+    pub identifiers: Option<Vec<str>>
     pub publisher: Option<str>
     pub pubdate: Option<str>
     pub description: Option<str>
@@ -76,6 +79,7 @@ pub fn MetaPatch.empty() -> MetaPatch {
         author_sort: Option.None,
         language: Option.None,
         isbn: Option.None,
+        identifiers: Option.None,
         publisher: Option.None,
         pubdate: Option.None,
         description: Option.None,
@@ -421,10 +425,23 @@ pub fn Epub.open(move data: Vec<u8>) -> Epub fails { EpubError } {
                         } else if ln == "identifier" {
                             let scheme_low = std.text.ascii_lower_str(cur_meta_scheme)
                             let val_low = std.text.ascii_lower_str(val)
+                            let id_type = ""
+                            let id_val = val.clone()
                             if scheme_low == "isbn" || val_low.starts_with("urn:isbn:") {
-                                if meta.isbn.is_empty() { meta.isbn = val.clone() }
+                                id_type = "isbn"
+                                if val_low.starts_with("urn:isbn:") { id_val = val[9..val.len()].trim().clone() }
+                                if meta.isbn.is_empty() { meta.isbn = id_val.clone() }
                             } else if val_low.starts_with("isbn:") {
-                                if meta.isbn.is_empty() { meta.isbn = val[5..val.len()].trim() }
+                                id_type = "isbn"
+                                id_val = val[5..val.len()].trim().clone()
+                                if meta.isbn.is_empty() { meta.isbn = id_val.clone() }
+                            } else if !scheme_low.is_empty() {
+                                id_type = scheme_low.clone()
+                            } else if val_low.starts_with("urn:uuid:") {
+                                id_type = "uuid"
+                            }
+                            if !id_type.is_empty() {
+                                meta.identifiers.push("$id_type:$id_val")
                             }
                             if meta.identifier.is_empty() {
                                 meta.identifier = val
@@ -570,7 +587,12 @@ pub fn apply_meta_patch(orig: Metadata, move patch: MetaPatch) -> Metadata {
     }
     let author_sort = match patch.author_sort { Option.Some(v) => v, Option.None => orig.author_sort.clone() }
     let language = match patch.language { Option.Some(v) => v, Option.None => orig.language.clone() }
-    let isbn = match patch.isbn { Option.Some(v) => v, Option.None => orig.isbn.clone() }
+    let isbn_patched = false
+    let isbn = orig.isbn.clone()
+    match patch.isbn {
+        Option.Some(v) => { isbn = v; isbn_patched = true }
+        Option.None => {}
+    }
     let publisher = match patch.publisher { Option.Some(v) => v, Option.None => orig.publisher.clone() }
     let pubdate = match patch.pubdate { Option.Some(v) => v, Option.None => orig.pubdate.clone() }
     let description = match patch.description { Option.Some(v) => v, Option.None => orig.description.clone() }
@@ -588,14 +610,44 @@ pub fn apply_meta_patch(orig: Metadata, move patch: MetaPatch) -> Metadata {
     let series_index = match patch.series_index { Option.Some(v) => v, Option.None => orig.series_index.clone() }
     let rating = match patch.rating { Option.Some(v) => v, Option.None => orig.rating.clone() }
 
+    let identifier = orig.identifier.clone()
+    let final_isbn = isbn.clone()
+    let identifiers = match patch.identifiers {
+        Option.Some(vs) => {
+            let first_id = ""
+            let found_isbn = false
+            let scan: u64 = 0
+            while scan < vs.len() {
+                let item = vs[scan]
+                let colon: Option<u64> = try { Option.Some(item.find(":")?) } catch { NotFound => Option.None }
+                if colon is Option.Some(cp) {
+                    let itype = std.text.ascii_lower_str(item[0..cp].trim())
+                    let ival = item[(cp + 1)..item.len()].trim()
+                    if first_id.is_empty() { first_id = "$itype:$ival" }
+                    if itype == "isbn" { final_isbn = ival.clone(); found_isbn = true }
+                }
+                scan = scan + 1
+            }
+            if !first_id.is_empty() { identifier = first_id.clone() }
+            if !found_isbn && !isbn_patched { final_isbn = "".clone() }
+            vs
+        }
+        Option.None => {
+            let ids = Vec.new<str>()
+            let ii: u64 = 0
+            while ii < orig.identifiers.len() { ids.push(orig.identifiers[ii].clone()); ii = ii + 1 }
+            ids
+        }
+    }
     Metadata {
         title: move title,
         title_sort: move title_sort,
         creators: move creators,
         author_sort: move author_sort,
         language: move language,
-        identifier: orig.identifier.clone(),
-        isbn: move isbn,
+        identifier: move identifier,
+        isbn: move final_isbn,
+        identifiers: move identifiers,
         publisher: move publisher,
         pubdate: move pubdate,
         description: move description,
@@ -634,6 +686,20 @@ pub fn build_metadata_xml(m: Metadata) -> str {
     if !m.isbn.is_empty() && m.isbn != m.identifier {
         out.push_str("    <dc:identifier opf:scheme=\"ISBN\">${caliblood.xml.escape_xml(m.isbn)}</dc:identifier>\n")
     }
+    let idi: u64 = 0
+    while idi < m.identifiers.len() {
+        let item = m.identifiers[idi]
+        let colon: Option<u64> = try { Option.Some(item.find(":")?) } catch { NotFound => Option.None }
+        if colon is Option.Some(cp) {
+            let itype = item[0..cp].trim()
+            let ival = item[(cp + 1)..item.len()].trim()
+            let itype_low = std.text.ascii_lower_str(itype)
+            if !ival.is_empty() && !(itype_low == "isbn" && ival == m.isbn) {
+                out.push_str("    <dc:identifier opf:scheme=\"${caliblood.xml.escape_xml(itype)}\">${caliblood.xml.escape_xml(ival)}</dc:identifier>\n")
+            }
+        }
+        idi = idi + 1
+    }
     if !m.publisher.is_empty() {
         out.push_str("    <dc:publisher>${caliblood.xml.escape_xml(m.publisher)}</dc:publisher>\n")
     }
@@ -671,6 +737,127 @@ pub fn build_metadata_xml(m: Metadata) -> str {
     }
     out.push_str("  </metadata>")
     try { out.to_str()? } catch { std.Malformed { .. } => "" }
+}
+
+pub fn parse_opf_metadata(src: str) -> Metadata {
+    let meta = Metadata.empty()
+    let events = caliblood.xml.parse(src)
+    let in_metadata = false
+    let cur_tag = ""
+    let cur_text = ""
+    let cur_prop = ""
+    let cur_scheme = ""
+    let i: u64 = 0
+    while i < events.len() {
+        match events[i] {
+            caliblood.xml.XmlEvent.StartElement { name, attrs, self_closing } => {
+                let ln = caliblood.xml.local_name(name)
+                if ln == "metadata" {
+                    in_metadata = true
+                } else if in_metadata && ln == "meta" {
+                    if caliblood.xml.get_attr(attrs, "name") is Option.Some(mn) {
+                        let mc = caliblood.xml.get_attr(attrs, "content") ?? ""
+                        if mn == "calibre:series" && meta.series.is_empty() { meta.series = mc }
+                        else if mn == "calibre:series_index" && meta.series_index.is_empty() { meta.series_index = mc }
+                        else if mn == "calibre:title_sort" && meta.title_sort.is_empty() { meta.title_sort = mc }
+                        else if mn == "calibre:author_sort" && meta.author_sort.is_empty() { meta.author_sort = mc }
+                        else if mn == "calibre:rating" && meta.rating.is_empty() { meta.rating = mc }
+                    } else if caliblood.xml.get_attr(attrs, "property") is Option.Some(prop) {
+                        cur_tag = "meta"
+                        cur_prop = prop
+                        cur_text = ""
+                    }
+                } else if in_metadata {
+                    cur_tag = ln.clone()
+                    cur_prop = ""
+                    cur_scheme = match caliblood.xml.get_attr(attrs, "opf:scheme") {
+                        Option.Some(s) => s,
+                        Option.None => caliblood.xml.get_attr(attrs, "scheme") ?? "",
+                    }
+                    if ln == "creator" {
+                        if caliblood.xml.get_attr(attrs, "file-as") is Option.Some(fa) {
+                            if meta.author_sort.is_empty() { meta.author_sort = fa }
+                        }
+                    }
+                    cur_text = ""
+                }
+                if in_metadata && self_closing && ln != "metadata" {
+                    cur_tag = ""
+                    cur_text = ""
+                    cur_prop = ""
+                }
+            }
+            caliblood.xml.XmlEvent.EndElement { name } => {
+                let ln = caliblood.xml.local_name(name)
+                if ln == "metadata" {
+                    in_metadata = false
+                } else if in_metadata && ln == cur_tag {
+                    let val = cur_text.trim()
+                    if !val.is_empty() {
+                        if ln == "meta" {
+                            if cur_prop == "belongs-to-collection" && meta.series.is_empty() { meta.series = val }
+                            else if cur_prop == "group-position" && meta.series_index.is_empty() { meta.series_index = val }
+                            else if cur_prop == "file-as" && meta.title_sort.is_empty() { meta.title_sort = val }
+                        } else if ln == "title" && meta.title.is_empty() {
+                            meta.title = val
+                        } else if ln == "creator" {
+                            meta.creators.push(val)
+                        } else if ln == "language" && meta.language.is_empty() {
+                            meta.language = val
+                        } else if ln == "identifier" {
+                            let scheme_low = std.text.ascii_lower_str(cur_scheme)
+                            let val_low = std.text.ascii_lower_str(val)
+                            let id_type = ""
+                            let id_val = val.clone()
+                            if scheme_low == "isbn" || val_low.starts_with("urn:isbn:") {
+                                id_type = "isbn"
+                                if val_low.starts_with("urn:isbn:") { id_val = val[9..val.len()].trim().clone() }
+                                if meta.isbn.is_empty() { meta.isbn = id_val.clone() }
+                            } else if val_low.starts_with("isbn:") {
+                                id_type = "isbn"
+                                id_val = val[5..val.len()].trim().clone()
+                                if meta.isbn.is_empty() { meta.isbn = id_val.clone() }
+                            } else if !scheme_low.is_empty() {
+                                id_type = scheme_low.clone()
+                            } else if val_low.starts_with("urn:uuid:") {
+                                id_type = "uuid"
+                            }
+                            if !id_type.is_empty() {
+                                meta.identifiers.push("$id_type:$id_val")
+                            }
+                            if meta.identifier.is_empty() { meta.identifier = val }
+                        } else if ln == "publisher" && meta.publisher.is_empty() {
+                            meta.publisher = val
+                        } else if ln == "date" && meta.pubdate.is_empty() {
+                            meta.pubdate = val
+                        } else if ln == "description" && meta.description.is_empty() {
+                            meta.description = val
+                        } else if ln == "rights" && meta.rights.is_empty() {
+                            meta.rights = val
+                        } else if ln == "subject" {
+                            meta.subjects.push(val)
+                        }
+                    }
+                    cur_tag = ""
+                    cur_text = ""
+                    cur_prop = ""
+                    cur_scheme = ""
+                }
+            }
+            caliblood.xml.XmlEvent.Text { text } => {
+                if in_metadata && !cur_tag.is_empty() {
+                    cur_text.push(text)
+                }
+            }
+        }
+        i = i + 1
+    }
+    meta
+}
+
+pub fn build_opf(m: Metadata) -> str {
+    let body = build_metadata_xml(m)
+    "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<package xmlns=\"http://www.idpf.org/2007/opf\" version=\"3.0\" unique-identifier=\"BookId\">\n  $body\n</package>\n"
 }
 
 pub fn replace_opf_metadata(opf_xml: str, new_meta: Metadata, upgrade_epub3: bool) -> str {

@@ -1,5 +1,6 @@
 Package {
     name: "caliblood"
-    version: "0.5.0"
+    version: "0.6.0"
     entry: "caliblood.main"
+    deps: [Dep { name: "bsqlite", source: .Blood, caps: [.Clock, .Fs, .Stdio] }]
 }

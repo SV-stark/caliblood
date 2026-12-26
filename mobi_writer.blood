@@ -1,0 +1,342 @@
+namespace caliblood.mobi_writer
+
+// Pure-Blood uncompressed MOBI (PDB/MOBI v6) writer.
+// Produces MOBI-compatible books with PalmDOC header, MOBI header, EXTH metadata,
+// inline HTML table of contents, and an optional cover image record.
+
+fn push_u16_be(mut out: std.bytes.Bytes, v: u16) {
+    out.push_byte(((v >> 8) & 0xFF).to_u8())
+    out.push_byte((v & 0xFF).to_u8())
+}
+
+fn push_u32_be(mut out: std.bytes.Bytes, v: u32) {
+    out.push_byte(((v >> 24) & 0xFF).to_u8())
+    out.push_byte(((v >> 16) & 0xFF).to_u8())
+    out.push_byte(((v >> 8) & 0xFF).to_u8())
+    out.push_byte((v & 0xFF).to_u8())
+}
+
+struct ExthBlock {
+    pub bytes: std.bytes.Bytes
+    pub count: u64
+}
+
+fn exth_add_raw(mut block: std.bytes.Bytes, count: u64, rtype: u32, data: [u8]) -> u64 {
+    push_u32_be(mut block, rtype)
+    push_u32_be(mut block, (data.len() + 8).to_u32())
+    block.push_bytes(data)
+    count + 1
+}
+
+fn exth_add_str(mut block: std.bytes.Bytes, count: u64, rtype: u32, s: str) -> u64 {
+    if s.is_empty() { return count }
+    let b = std.bytes.of_str(s)
+    exth_add_raw(mut block, count, rtype, b.view_of())
+}
+
+fn exth_add_u32(mut block: std.bytes.Bytes, count: u64, rtype: u32, v: u32) -> u64 {
+    let t = std.bytes.Bytes.new()
+    push_u32_be(mut t, v)
+    exth_add_raw(mut block, count, rtype, t.view_of())
+}
+
+fn build_exth(meta: caliblood.epub.Metadata, has_cover: bool) -> ExthBlock {
+    let recs = std.bytes.Bytes.new()
+    let count: u64 = 0
+    let ci: u64 = 0
+    while ci < meta.creators.len() {
+        count = exth_add_str(mut recs, count, 100u32, meta.creators[ci])
+        ci = ci + 1
+    }
+    count = exth_add_str(mut recs, count, 101u32, meta.publisher)
+    count = exth_add_str(mut recs, count, 103u32, meta.description)
+    count = exth_add_str(mut recs, count, 104u32, meta.isbn)
+    let si: u64 = 0
+    while si < meta.subjects.len() {
+        count = exth_add_str(mut recs, count, 105u32, meta.subjects[si])
+        si = si + 1
+    }
+    count = exth_add_str(mut recs, count, 106u32, meta.pubdate)
+    if has_cover {
+        count = exth_add_u32(mut recs, count, 201u32, 0u32)
+        count = exth_add_u32(mut recs, count, 202u32, 0u32)
+        count = exth_add_u32(mut recs, count, 203u32, 0u32)
+    }
+    count = exth_add_str(mut recs, count, 501u32, "EBOK")
+    count = exth_add_str(mut recs, count, 503u32, meta.title)
+    let lang = if meta.language.is_empty() { "en".clone() } else { meta.language.clone() }
+    count = exth_add_str(mut recs, count, 524u32, lang)
+
+    let out = std.bytes.Bytes.new()
+    out.push_str("EXTH")
+    push_u32_be(mut out, (12 + recs.len()).to_u32())
+    push_u32_be(mut out, count.to_u32())
+    out.push_bytes(recs.view_of())
+    ExthBlock { bytes: out, count: count }
+}
+
+fn build_mobi_header(
+    unique_id: u32,
+    full_name_offset: u32,
+    full_name_len: u32,
+    first_non_book: u32,
+    first_image: u32,
+    text_rec_count: u16,
+) -> std.bytes.Bytes {
+    let h = std.bytes.Bytes.new()
+    h.push_str("MOBI")
+    push_u32_be(mut h, 232u32)
+    push_u32_be(mut h, 2u32) // mobi type: book
+    push_u32_be(mut h, 65001u32) // UTF-8
+    push_u32_be(mut h, unique_id)
+    push_u32_be(mut h, 6u32) // file version
+    // orthographic, inflection, names, keys, extra 0..5
+    let zi: u64 = 0
+    while zi < 10 {
+        push_u32_be(mut h, 0xFFFFFFFFu32)
+        zi = zi + 1
+    }
+    push_u32_be(mut h, first_non_book)
+    push_u32_be(mut h, full_name_offset)
+    push_u32_be(mut h, full_name_len)
+    push_u32_be(mut h, 9u32) // locale: en
+    push_u32_be(mut h, 0u32) // input language
+    push_u32_be(mut h, 0u32) // output language
+    push_u32_be(mut h, 6u32) // min version
+    push_u32_be(mut h, first_image)
+    push_u32_be(mut h, 0u32) // huffman record offset
+    push_u32_be(mut h, 0u32) // huffman record count
+    push_u32_be(mut h, 0u32) // huffman table offset
+    push_u32_be(mut h, 0u32) // huffman table length
+    push_u32_be(mut h, 0x40u32) // EXTH flags
+    let z64: u64 = 0
+    while z64 < 32 {
+        h.push_byte(0u8)
+        z64 = z64 + 1
+    }
+    push_u32_be(mut h, 0xFFFFFFFFu32) // DRM offset
+    push_u32_be(mut h, 0u32) // DRM count
+    push_u32_be(mut h, 0u32) // DRM size
+    push_u32_be(mut h, 0u32) // DRM flags
+    let z8: u64 = 0
+    while z8 < 8 {
+        h.push_byte(0u8)
+        z8 = z8 + 1
+    }
+    push_u16_be(mut h, 1u16) // first content record
+    push_u16_be(mut h, text_rec_count) // last content record
+    push_u32_be(mut h, 0xFFFFFFFFu32) // FCIS record
+    push_u32_be(mut h, 0u32)
+    push_u32_be(mut h, 0xFFFFFFFFu32) // FLIS record
+    push_u32_be(mut h, 0u32)
+    let z8b: u64 = 0
+    while z8b < 8 {
+        h.push_byte(0u8)
+        z8b = z8b + 1
+    }
+    push_u32_be(mut h, 0u32) // first compilation section
+    push_u32_be(mut h, 0u32) // compilation section count
+    push_u32_be(mut h, 0u32)
+    push_u32_be(mut h, 0u32)
+    push_u32_be(mut h, 0u32)
+    push_u32_be(mut h, 0u32)
+    push_u16_be(mut h, 0u16)
+    push_u16_be(mut h, 0u16) // extra record data flags (at rel 226)
+    push_u32_be(mut h, 0xFFFFFFFFu32) // INDX record offset
+    h
+}
+
+fn pdb_name_bytes(title: str) -> Vec<u8> {
+    let out = Vec.with_capacity<u8>(32)
+    let i: u64 = 0
+    while i < title.len() && out.len() < 31 {
+        let b = title.byte(i)
+        if b >= 32u8 && b <= 126u8 {
+            if b == 32u8 { out.push(95u8) } else { out.push(b) }
+        } else if b >= 128u8 {
+            out.push(95u8)
+            // skip continuation bytes of a multi-byte UTF-8 character
+            while i + 1 < title.len() && (title.byte(i + 1) & 0xC0) == 0x80 {
+                i = i + 1
+            }
+        }
+        i = i + 1
+    }
+    if out.is_empty() { out.push(85u8); out.push(110u8); out.push(116u8); out.push(105u8); out.push(116u8); out.push(108u8); out.push(101u8); out.push(100u8) }
+    while out.len() < 32 { out.push(0u8) }
+    out
+}
+
+pub fn build_mobi(meta: caliblood.epub.Metadata, html_in: str, cover: Option<Vec<u8>>) -> Vec<u8> {
+    let title = if meta.title.trim().is_empty() { "Untitled".clone() } else { meta.title.clone() }
+    let html = if html_in.is_empty() { "<html><body></body></html>".clone() } else { html_in.clone() }
+    let html_bytes = std.bytes.of_str(html)
+    let text_length = html_bytes.len()
+    let record_size: u64 = 4096
+    let chunk_count = if text_length == 0 { 1u64 } else { (text_length + record_size - 1) / record_size }
+    let text_rec_count_u16 = chunk_count.to_u16()
+
+    let has_cover = match cover {
+        Option.Some(_) => true,
+        Option.None => false,
+    }
+    let exth = build_exth(meta, has_cover)
+    let full_name_bytes = std.bytes.of_str(title)
+    let full_name_offset = 16 + 232 + exth.bytes.len()
+    let first_non_book = 1 + chunk_count
+    let first_image: u32 = if has_cover { first_non_book.to_u32() } else { 0xFFFFFFFFu32 }
+
+    let rec0 = std.bytes.Bytes.new()
+    // PalmDOC header (16 bytes)
+    push_u16_be(mut rec0, 1u16) // compression: none
+    push_u16_be(mut rec0, 0u16)
+    push_u32_be(mut rec0, text_length.to_u32())
+    push_u16_be(mut rec0, text_rec_count_u16)
+    push_u16_be(mut rec0, 4096u16)
+    push_u16_be(mut rec0, 0u16) // encryption: none
+    push_u16_be(mut rec0, 0u16)
+    // MOBI header
+    let hdr = build_mobi_header(0x43414C42u32, full_name_offset.to_u32(), full_name_bytes.len().to_u32(), first_non_book.to_u32(), first_image, text_rec_count_u16)
+    rec0.push_bytes(hdr.view_of())
+    rec0.push_bytes(exth.bytes.view_of())
+    rec0.push_bytes(full_name_bytes.view_of())
+
+    let records = Vec.new<Vec<u8>>()
+    records.push(std.bytes.Bytes.into_vec(move rec0))
+
+    // Text records (uncompressed chunks of at most 4096 bytes)
+    let ci: u64 = 0
+    while ci < chunk_count {
+        let start = ci * record_size
+        let end = if start + record_size < text_length { start + record_size } else { text_length }
+        let chunk = Vec.new<u8>()
+        let j = start
+        while j < end {
+            chunk.push(html_bytes[j])
+            j = j + 1
+        }
+        records.push(chunk)
+        ci = ci + 1
+    }
+
+    // Optional cover image record (image 0 / coverOffset 0)
+    match cover {
+        Option.Some(cbytes) => {
+            let img = Vec.with_capacity<u8>(cbytes.len())
+            let ii: u64 = 0
+            while ii < cbytes.len() {
+                img.push(cbytes[ii])
+                ii = ii + 1
+            }
+            records.push(img)
+        }
+        Option.None => {}
+    }
+
+    let num_records = records.len()
+    let header_end = 78 + num_records * 8 + 2
+    let offsets = Vec.with_capacity<u32>(num_records)
+    let off: u64 = header_end
+    let ri: u64 = 0
+    while ri < num_records {
+        offsets.push(off.to_u32())
+        off = off + records[ri].len()
+        ri = ri + 1
+    }
+
+    let out = std.bytes.Bytes.new()
+    let name_bytes = pdb_name_bytes(title)
+    out.push_bytes(name_bytes.view_of())
+    push_u16_be(mut out, 0u16) // attributes
+    push_u16_be(mut out, 0u16) // version
+    push_u32_be(mut out, 0u32) // creation date
+    push_u32_be(mut out, 0u32) // modification date
+    push_u32_be(mut out, 0u32) // last backup date
+    push_u32_be(mut out, 0u32) // modification number
+    push_u32_be(mut out, 0u32) // appInfoID
+    push_u32_be(mut out, 0u32) // sortInfoID
+    out.push_str("BOOK")
+    out.push_str("MOBI")
+    push_u32_be(mut out, 0u32) // unique ID seed
+    push_u32_be(mut out, 0u32) // next record list ID
+    push_u16_be(mut out, num_records.to_u16())
+
+    let ri2: u64 = 0
+    while ri2 < num_records {
+        push_u32_be(mut out, offsets[ri2])
+        out.push_byte(0u8) // attributes
+        out.push_byte(((ri2 >> 16) & 0xFF).to_u8())
+        out.push_byte(((ri2 >> 8) & 0xFF).to_u8())
+        out.push_byte((ri2 & 0xFF).to_u8())
+        ri2 = ri2 + 1
+    }
+    push_u16_be(mut out, 0u16) // 2-byte gap
+
+    let ri3: u64 = 0
+    while ri3 < num_records {
+        let rec = records[ri3]
+        out.push_bytes(rec.view_of())
+        ri3 = ri3 + 1
+    }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+/// Build MOBI HTML from an ordered list of chapter HTML fragments plus TOC labels.
+pub fn chapters_to_mobi_html(title: str, chapters: Vec<str>, toc: Vec<str>) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_str("<html><head><meta http-equiv=\"Content-Type\" content=\"text/html; charset=utf-8\"></head><body>")
+    if !title.is_empty() {
+        out.push_str("<h1>${caliblood.xml.escape_xml(title)}</h1>")
+    }
+    if toc.len() > 0 {
+        out.push_str("<div id=\"toc\"><h2>Table of Contents</h2><ul>")
+        let ti: u64 = 0
+        while ti < toc.len() {
+            out.push_str("<li>${caliblood.xml.escape_xml(toc[ti])}</li>")
+            ti = ti + 1
+        }
+        out.push_str("</ul></div>")
+    }
+    let ci: u64 = 0
+    while ci < chapters.len() {
+        if ci > 0 { out.push_str("<mbp:pagebreak/>") }
+        out.push_str(chapters[ci])
+        ci = ci + 1
+    }
+    out.push_str("</body></html>")
+    try { out.to_str()? } catch { std.Malformed { .. } => "<html><body></body></html>" }
+}
+
+/// Convenience: build a complete MOBI from plain chapter HTML and cover bytes.
+pub fn build_mobi_book(meta: caliblood.epub.Metadata, chapters: Vec<str>, toc: Vec<str>, cover: Option<Vec<u8>>) -> Vec<u8> {
+    let html = chapters_to_mobi_html(meta.title, chapters, toc)
+    build_mobi(meta, html, cover)
+}
+
+test "mobi writer roundtrip metadata and text" {
+    let meta = caliblood.epub.Metadata.empty()
+    meta.title = "Blood MOBI Test"
+    meta.creators.push("Ada Blood")
+    meta.publisher = "Blood Press"
+    meta.language = "en"
+    meta.isbn = "9781234567890"
+    meta.description = "Written by pure Blood."
+    meta.subjects.push("blood")
+    meta.subjects.push("mobi")
+
+    let chapters = Vec.new<str>()
+    chapters.push("<h2>Chapter One</h2><p>Hello from the pure-Blood MOBI writer.</p>")
+    let toc = Vec.new<str>()
+    toc.push("Chapter One")
+    let bytes = build_mobi_book(meta, chapters, toc, Option.None)
+    assert caliblood.mobi.is_mobi_or_azw3(bytes.view_of())
+    let book = caliblood.mobi.MobiBook.open(bytes.view_of())?
+    assert book.metadata.title == "Blood MOBI Test"
+    assert book.metadata.creators[0] == "Ada Blood"
+    assert book.metadata.publisher == "Blood Press"
+    assert book.metadata.isbn == "9781234567890"
+    assert book.metadata.subjects.len() == 2
+    assert book.compression == 1
+    assert book.html.contains("pure-Blood MOBI writer")
+    assert book.metadata.language == "en"
+}

@@ -15,30 +15,103 @@ fn writeln(s: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
     std.sys.Stdio.write_out("$s\n")?
 }
 
+const CALIBLOOD_VERSION: str = "0.6.0"
+
+fn normalize_args(args: Vec<str>) -> Vec<str> {
+    let out = Vec.new<str>()
+    let i: u64 = 0
+    while i < args.len() {
+        let a = args[i]
+        if a.starts_with("--") && a.len() > 2 {
+            let eq: Option<u64> = try { Option.Some(a.find("=")?) } catch { _ => Option.None }
+            if eq is Option.Some(p) {
+                if p > 2 && p + 1 < a.len() {
+                    out.push(a[0..p].clone())
+                    out.push(a[(p + 1)..a.len()].clone())
+                    i = i + 1
+                    continue
+                }
+            }
+        }
+        out.push(a.clone())
+        i = i + 1
+    }
+    out
+}
+
+fn print_command_help(cmd: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    if cmd == "meta" {
+        writeln("Usage: caliblood meta <file> [options] [--json]")?
+        writeln("Options:")?
+        writeln("  --title S --title-sort S --authors A,B --author-sort S --series S --index N")?
+        writeln("  --tags T1,T2 --isbn S --identifiers isbn:...,goodreads:... --publisher S")?
+        writeln("  --pubdate S --language CODE --comments S --rating N")?
+        writeln("  --from-opf FILE   Load metadata from an OPF file")?
+        writeln("  --to-opf FILE     Write metadata as an OPF file")?
+        writeln("  --get-cover FILE  Extract cover image (EPUB/MOBI/KFX)")?
+        writeln("  --cover IMG       Replace the cover image (EPUB)")?
+        writeln("  -o FILE           Output path for updated EPUB")?
+        writeln("  --json            Print metadata as JSON")?
+    } else if cmd == "polish" {
+        writeln("Usage: caliblood polish <in.epub> [out.epub] [options]")?
+        writeln("  --upgrade-epub3 | --upgrade-book")?
+        writeln("  --smarten | --smarten-punctuation")?
+        writeln("  --remove-unused")?
+        writeln("  --cover IMG")?
+    } else if cmd == "convert" {
+        writeln("Usage: caliblood convert <input> <output> [options]")?
+        writeln("Inputs: EPUB, KFX, AZW3/MOBI, CBZ, TXT, MD, HTML")?
+        writeln("Outputs: EPUB, KFX, AZW3/MOBI, TXT, HTML, MD")?
+        writeln("Options: --title S --authors A --tags T --language L --publisher P --isbn I")?
+        writeln("         --series S --index N --comments C --cover IMG")?
+    } else if cmd == "inspect" {
+        writeln("Usage: caliblood inspect <file-or-library> [--json]")?
+    } else if cmd == "validate" {
+        writeln("Usage: caliblood validate <file.epub> [--json]")?
+    } else if cmd == "analytics" {
+        writeln("Usage: caliblood analytics <file> [--json]")?
+    } else if cmd == "rag" {
+        writeln("Usage: caliblood rag <file> [max_tokens] [--json]")?
+    } else if cmd == "toc" {
+        writeln("Usage: caliblood toc <file> [--json]")?
+    } else if cmd == "search" {
+        writeln("Usage: caliblood search <file> <query> [--json] [--limit N]")?
+    } else if cmd == "chapter" {
+        writeln("Usage: caliblood chapter <file> <index> [--html|--md|--json]")?
+    } else {
+        print_usage()?
+    }
+}
+
 fn print_usage() needs { std.sys.Stdio } fails { std.sys.IoError } {
     writeln("caliblood — pure-Blood EPUB toolkit (Phase 1 & 2 Calibre CLI parity)")?
     writeln("")?
     writeln("Usage:")?
-    writeln("  caliblood calibredb <cmd> [options]         Calibre library CLI (list/search/show_metadata/...)")?
-    writeln("  caliblood meta <file> [options] [--json]     Read/update metadata (EPUB/KFX/AZW3/MOBI)")?
+    writeln("  caliblood calibredb <cmd> [options]         Calibre library CLI (list/search/show_metadata/set_metadata/catalog/fts_index/clone/...)")?
+    writeln("  caliblood meta <file> [options] [--json]     Read/update metadata (EPUB/KFX/AZW3/MOBI); --to-opf/--from-opf/--identifiers")?
+    writeln("  caliblood inspect <file-or-library> [--json] Inspect a book file or a Calibre library")?
     writeln("  caliblood toc <file> [--json]                List Table of Contents (EPUB/KFX)")?
     writeln("  caliblood chapter <file> <idx> [--html|--md|--json]  Extract chapter content")?
     writeln("  caliblood search <file> <query> [--json] [--limit N] Full-text search inside a book")?
     writeln("  caliblood validate <file.epub> [--json]      Validate EPUB structure & metadata")?
     writeln("  caliblood analytics <file> [--json]          Word count, reading time, locations, CFI, fingerprint")?
     writeln("  caliblood rag <file> [max_tokens] [--json]   Token-bounded chunks for LLM/RAG pipelines")?
-    writeln("  caliblood polish <in.epub> [out.epub] [...]  Polish EPUB (--upgrade-epub3, --smarten, --remove-unused)")?
-    writeln("  caliblood convert <in> <out> [options]       Convert EPUB/KFX/AZW3/MOBI <-> TXT/HTML/MD/KFX, CBZ -> EPUB")?
+    writeln("  caliblood polish <in.epub> [out.epub] [...]  Polish EPUB (--upgrade-epub3, --smarten, --remove-unused, --cover)")?
+    writeln("  caliblood convert <in> <out> [options]       Convert EPUB/KFX/AZW3/MOBI <-> TXT/HTML/MD/KFX/MOBI, CBZ -> EPUB")?
     writeln("  caliblood <file.epub>                       Shortcut for 'meta <file.epub>'")?
+    writeln("  caliblood --version | -V                     Print version")?
+    writeln("  caliblood <command> --help                   Show command help")?
     writeln("")?
     writeln("Meta options:")?
     writeln("  --title <S>        --title-sort <S>   --authors <A,B>    --author-sort <S>")?
     writeln("  --series <S>       --index <N>        --tags <T1,T2>     --isbn <S>")?
-    writeln("  --publisher <S>    --pubdate <S>      --language <CODE>  --comments <S>")?
-    writeln("  --rating <N>       --get-cover <OUT>  --cover <IMG>      -o <OUT.epub>")?
+    writeln("  --identifiers <type:val,...>  --publisher <S>  --pubdate <S>  --language <CODE>")?
+    writeln("  --comments <S>     --rating <N>       --get-cover <OUT>  --cover <IMG>")?
+    writeln("  --to-opf <OUT>     --from-opf <IN>    -o <OUT.epub>")?
     writeln("")?
     writeln("Convert options:")?
-    writeln("  --title <S>        --authors <S>")?
+    writeln("  --title <S> --authors <S> --tags <T> --language <L> --publisher <P> --isbn <I>")?
+    writeln("  --series <S> --index <N> --comments <C> --cover <IMG>")?
 }
 
 fn print_metadata(book: caliblood.epub.Epub) needs { std.sys.Stdio } fails { std.sys.IoError } {
@@ -88,6 +161,41 @@ fn split_trimmed(s: str) -> Vec<str> {
     out
 }
 
+fn mobi_cover_bytes(mbook: caliblood.mobi.MobiBook) -> Option<Vec<u8>> {
+    let cid = mbook.metadata.cover_id
+    if cid.starts_with("img") && cid.len() > 3 {
+        let idx_opt: Option<u64> = try { Option.Some(std.num.parse_u64(cid[3..cid.len()].clone())?) } catch { _ => Option.None }
+        if idx_opt is Option.Some(idx) {
+            if idx < mbook.images.len() {
+                return Option.Some(mbook.images[idx].data.clone())
+            }
+        }
+    }
+    if mbook.images.len() > 0 {
+        return Option.Some(mbook.images[0].data.clone())
+    }
+    Option.None
+}
+
+fn kfx_cover_bytes(kbook: caliblood.kfx.KfxBook) -> Option<Vec<u8>> {
+    let i: u64 = 0
+    while i < kbook.media.len() {
+        if kbook.media[i].is_cover {
+            return Option.Some(kbook.media[i].data.clone())
+        }
+        i = i + 1
+    }
+    if kbook.media.len() > 0 {
+        return Option.Some(kbook.media[0].data.clone())
+    }
+    Option.None
+}
+
+fn write_meta_opf(path: str, m: caliblood.epub.Metadata) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let xml = caliblood.epub.build_opf(m)
+    std.sys.write_text(path, xml)?
+}
+
 fn cmd_meta(args: Vec<str>, start_idx: u64) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
     if start_idx >= args.len() {
         std.sys.Stdio.eprintln("meta: missing <file.epub>")
@@ -99,6 +207,7 @@ fn cmd_meta(args: Vec<str>, start_idx: u64) needs { std.sys.Fs, std.sys.Stdio } 
     let get_cover_path = ""
     let set_cover_path = ""
     let out_path = path.clone()
+    let to_opf_path = ""
     let json_out = false
 
     let i = start_idx + 1
@@ -129,6 +238,34 @@ fn cmd_meta(args: Vec<str>, start_idx: u64) needs { std.sys.Fs, std.sys.Stdio } 
         else if flag == "--rating" { patch.rating = Option.Some(val.clone()); modified = true }
         else if flag == "--get-cover" { get_cover_path = val.clone() }
         else if flag == "--cover" { set_cover_path = val.clone(); modified = true }
+        else if flag == "--identifiers" { patch.identifiers = Option.Some(split_trimmed(val)); modified = true }
+        else if flag == "--to-opf" { to_opf_path = val.clone() }
+        else if flag == "--from-opf" {
+            let odata = try {
+                std.sys.Fs.read(val)?
+            } catch {
+                std.sys.IoError { .. } => {
+                    std.sys.Stdio.eprintln("Failed to read OPF file: $val")
+                    return ()
+                }
+            }
+            let om = caliblood.epub.parse_opf_metadata(std.text.from_utf8_lossy(odata.view_of()))
+            patch.title = Option.Some(om.title.clone())
+            patch.title_sort = Option.Some(om.title_sort.clone())
+            patch.creators = Option.Some(om.creators.clone())
+            patch.author_sort = Option.Some(om.author_sort.clone())
+            patch.series = Option.Some(om.series.clone())
+            patch.series_index = Option.Some(om.series_index.clone())
+            patch.subjects = Option.Some(om.subjects.clone())
+            patch.isbn = Option.Some(om.isbn.clone())
+            patch.identifiers = Option.Some(om.identifiers.clone())
+            patch.publisher = Option.Some(om.publisher.clone())
+            patch.pubdate = Option.Some(om.pubdate.clone())
+            patch.language = Option.Some(om.language.clone())
+            patch.description = Option.Some(om.description.clone())
+            patch.rating = Option.Some(om.rating.clone())
+            modified = true
+        }
         else if flag == "-o" { out_path = val.clone() }
         else {
             std.sys.Stdio.eprintln("meta: unknown option $flag")
@@ -162,6 +299,19 @@ fn cmd_meta(args: Vec<str>, start_idx: u64) needs { std.sys.Fs, std.sys.Stdio } 
                 return ()
             }
         }
+        if !get_cover_path.is_empty() {
+            match mobi_cover_bytes(mbook) {
+                Option.Some(cbytes) => {
+                    std.sys.Fs.write(get_cover_path, cbytes)?
+                    writeln("Saved cover to: $get_cover_path")?
+                }
+                Option.None => std.sys.Stdio.eprintln("No cover image found in $path")
+            }
+        }
+        if !to_opf_path.is_empty() {
+            write_meta_opf(to_opf_path, mbook.metadata)?
+            writeln("Saved OPF to: $to_opf_path")?
+        }
         cmd_meta_mobi_check(mbook, json_out)?
         return ()
     }
@@ -181,6 +331,19 @@ fn cmd_meta(args: Vec<str>, start_idx: u64) needs { std.sys.Fs, std.sys.Stdio } 
                 std.sys.Stdio.eprintln("KFX error: truncated at byte $at")
                 return ()
             }
+        }
+        if !get_cover_path.is_empty() {
+            match kfx_cover_bytes(kbook) {
+                Option.Some(cbytes) => {
+                    std.sys.Fs.write(get_cover_path, cbytes)?
+                    writeln("Saved cover to: $get_cover_path")?
+                }
+                Option.None => std.sys.Stdio.eprintln("No cover image found in $path")
+            }
+        }
+        if !to_opf_path.is_empty() {
+            write_meta_opf(to_opf_path, kbook.metadata)?
+            writeln("Saved OPF to: $to_opf_path")?
         }
         if json_out {
             writeln(caliblood.api.kfx_meta_json(kbook))?
@@ -230,6 +393,11 @@ fn cmd_meta(args: Vec<str>, start_idx: u64) needs { std.sys.Fs, std.sys.Stdio } 
         }
     }
 
+    if !to_opf_path.is_empty() && !modified {
+        write_meta_opf(to_opf_path, book.metadata)?
+        writeln("Saved OPF to: $to_opf_path")?
+    }
+
     if modified {
         let new_cover: Option<Vec<u8>> = if !set_cover_path.is_empty() {
             let cb = try {
@@ -269,7 +437,7 @@ fn cmd_meta(args: Vec<str>, start_idx: u64) needs { std.sys.Fs, std.sys.Stdio } 
 
 fn cmd_polish(args: Vec<str>) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
     if args.len() < 2 {
-        std.sys.Stdio.eprintln("polish: usage: caliblood polish <in.epub> [out.epub] [--upgrade-epub3] [--smarten]")
+        std.sys.Stdio.eprintln("polish: usage: caliblood polish <in.epub> [out.epub] [--upgrade-epub3|--upgrade-book] [--smarten|--smarten-punctuation] [--remove-unused] [--cover <IMG>]")
         return ()
     }
     let in_path = args[1]
@@ -277,13 +445,22 @@ fn cmd_polish(args: Vec<str>) needs { std.sys.Fs, std.sys.Stdio } fails { std.sy
     let upgrade = false
     let smarten = false
     let remove_unused = false
+    let set_cover_path = ""
 
     let i = 2
     while i < args.len() {
         let a = args[i]
-        if a == "--upgrade-epub3" { upgrade = true }
-        else if a == "--smarten" { smarten = true }
+        if a == "--upgrade-epub3" || a == "--upgrade-book" { upgrade = true }
+        else if a == "--smarten" || a == "--smarten-punctuation" { smarten = true }
         else if a == "--remove-unused" { remove_unused = true }
+        else if a == "--cover" {
+            if i + 1 >= args.len() {
+                std.sys.Stdio.eprintln("polish: missing value for --cover")
+                return ()
+            }
+            set_cover_path = args[i + 1].clone()
+            i = i + 1
+        }
         else if !a.starts_with("-") { out_path = a.clone() }
         else {
             std.sys.Stdio.eprintln("polish: unknown option $a")
@@ -308,8 +485,21 @@ fn cmd_polish(args: Vec<str>) needs { std.sys.Fs, std.sys.Stdio } fails { std.sy
             return ()
         }
     }
+    let new_cover: Option<Vec<u8>> = if !set_cover_path.is_empty() {
+        let cb = try {
+            std.sys.Fs.read(set_cover_path)?
+        } catch {
+            std.sys.IoError { .. } => {
+                std.sys.Stdio.eprintln("Failed to read cover image: $set_cover_path")
+                return ()
+            }
+        }
+        Option.Some(move cb)
+    } else {
+        Option.None
+    }
     let polished = try {
-        book.save_polished(caliblood.epub.MetaPatch.empty(), Option.None, upgrade, smarten, remove_unused)?
+        book.save_polished(caliblood.epub.MetaPatch.empty(), new_cover, upgrade, smarten, remove_unused)?
     } catch {
         e => {
             std.sys.Stdio.eprintln(format_epub_err(e))
@@ -320,15 +510,139 @@ fn cmd_polish(args: Vec<str>) needs { std.sys.Fs, std.sys.Stdio } fails { std.sy
     writeln("Polished EPUB written to: $out_path")?
 }
 
+fn clone_meta(m: caliblood.epub.Metadata) -> caliblood.epub.Metadata {
+    let creators = Vec.new<str>()
+    let ci: u64 = 0
+    while ci < m.creators.len() { creators.push(m.creators[ci].clone()); ci = ci + 1 }
+    let subjects = Vec.new<str>()
+    let si: u64 = 0
+    while si < m.subjects.len() { subjects.push(m.subjects[si].clone()); si = si + 1 }
+    let identifiers = Vec.new<str>()
+    let ii: u64 = 0
+    while ii < m.identifiers.len() { identifiers.push(m.identifiers[ii].clone()); ii = ii + 1 }
+    caliblood.epub.Metadata {
+        title: m.title.clone(),
+        title_sort: m.title_sort.clone(),
+        creators: creators,
+        author_sort: m.author_sort.clone(),
+        language: m.language.clone(),
+        identifier: m.identifier.clone(),
+        isbn: m.isbn.clone(),
+        identifiers: identifiers,
+        publisher: m.publisher.clone(),
+        pubdate: m.pubdate.clone(),
+        description: m.description.clone(),
+        rights: m.rights.clone(),
+        subjects: subjects,
+        series: m.series.clone(),
+        series_index: m.series_index.clone(),
+        rating: m.rating.clone(),
+        cover_id: m.cover_id.clone(),
+        cover_href: m.cover_href.clone(),
+    }
+}
+
+fn split_authors(s: str) -> Vec<str> {
+    let out = Vec.new<str>()
+    if s.trim().is_empty() { return out }
+    let parts = s.split("&")
+    let i: u64 = 0
+    while i < parts.len() {
+        let t = parts[i].trim()
+        if !t.is_empty() { out.push(t.clone()) }
+        i = i + 1
+    }
+    if out.is_empty() { out.push(s.trim().clone()) }
+    out
+}
+
+fn apply_convert_opts(
+    move m: caliblood.epub.Metadata,
+    title: str,
+    authors: str,
+    tags: str,
+    language: str,
+    publisher: str,
+    isbn: str,
+    series: str,
+    series_index: str,
+    comments: str,
+) -> caliblood.epub.Metadata {
+    if !title.is_empty() {
+        m.title = title.clone()
+        m.title_sort = ""
+    }
+    if !authors.is_empty() {
+        m.creators = split_authors(authors)
+        m.author_sort = ""
+    }
+    if !tags.is_empty() { m.subjects = split_trimmed(tags) }
+    if !language.is_empty() { m.language = language.clone() }
+    if !publisher.is_empty() { m.publisher = publisher.clone() }
+    if !isbn.is_empty() {
+        m.isbn = isbn.clone()
+        let has_isbn = false
+        let i: u64 = 0
+        while i < m.identifiers.len() {
+            if m.identifiers[i].starts_with("isbn:") { has_isbn = true }
+            i = i + 1
+        }
+        if !has_isbn { m.identifiers.push("isbn:$isbn") }
+    }
+    if !series.is_empty() { m.series = series.clone() }
+    if !series_index.is_empty() { m.series_index = series_index.clone() }
+    if !comments.is_empty() { m.description = comments.clone() }
+    if m.language.is_empty() { m.language = "en".clone() }
+    m
+}
+
+fn load_cover_opt(path: str) -> Option<Vec<u8>> needs { std.sys.Fs } {
+    if path.is_empty() { return Option.None }
+    let opt: Option<Vec<u8>> = try { Option.Some(std.sys.Fs.read(path)?) } catch { _ => Option.None }
+    opt
+}
+
+fn text_to_mobi_html(text: str, is_md: bool) -> str {
+    let out = std.bytes.Bytes.new()
+    let ls = text.lines()
+    let i: u64 = 0
+    while i < ls.len() {
+        let lt = ls[i].trim()
+        if lt.is_empty() {
+            i = i + 1
+            continue
+        }
+        if is_md && lt.starts_with("### ") {
+            out.push_str("<h3>${caliblood.xml.escape_xml(lt[4..lt.len()].trim())}</h3>")
+        } else if is_md && lt.starts_with("## ") {
+            out.push_str("<h2>${caliblood.xml.escape_xml(lt[3..lt.len()].trim())}</h2>")
+        } else if is_md && lt.starts_with("# ") {
+            out.push_str("<h1>${caliblood.xml.escape_xml(lt[2..lt.len()].trim())}</h1>")
+        } else {
+            out.push_str("<p>${caliblood.xml.escape_xml(lt)}</p>")
+        }
+        i = i + 1
+    }
+    try { out.to_str()? } catch { std.Malformed { .. } => "" }
+}
+
 fn cmd_convert(args: Vec<str>) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
     if args.len() < 3 {
-        std.sys.Stdio.eprintln("convert: usage: caliblood convert <input> <output> [--title T] [--authors A]")
+        std.sys.Stdio.eprintln("convert: usage: caliblood convert <input> <output> [--title T] [--authors A] [--tags T] [--language L] [--publisher P] [--isbn I] [--series S] [--index N] [--comments C] [--cover IMG]")
         return ()
     }
     let in_path = args[1]
     let out_path = args[2]
     let title = ""
     let authors = ""
+    let tags = ""
+    let language = ""
+    let publisher = ""
+    let isbn = ""
+    let series = ""
+    let series_index = ""
+    let comments = ""
+    let cover_path = ""
 
     let i = 3
     while i < args.len() {
@@ -337,8 +651,17 @@ fn cmd_convert(args: Vec<str>) needs { std.sys.Fs, std.sys.Stdio } fails { std.s
             std.sys.Stdio.eprintln("convert: missing value for $flag")
             return ()
         }
-        if flag == "--title" { title = args[i + 1].clone() }
-        else if flag == "--authors" { authors = args[i + 1].clone() }
+        let val = args[i + 1]
+        if flag == "--title" { title = val.clone() }
+        else if flag == "--authors" { authors = val.clone() }
+        else if flag == "--tags" { tags = val.clone() }
+        else if flag == "--language" { language = val.clone() }
+        else if flag == "--publisher" { publisher = val.clone() }
+        else if flag == "--isbn" { isbn = val.clone() }
+        else if flag == "--series" { series = val.clone() }
+        else if flag == "--index" || flag == "--series-index" { series_index = val.clone() }
+        else if flag == "--comments" { comments = val.clone() }
+        else if flag == "--cover" { cover_path = val.clone() }
         else {
             std.sys.Stdio.eprintln("convert: unknown option $flag")
             return ()
@@ -373,6 +696,18 @@ fn cmd_convert(args: Vec<str>) needs { std.sys.Fs, std.sys.Stdio } fails { std.s
                 std.sys.Stdio.eprintln("MOBI/AZW3 error: unsupported compression ($code)")
                 return ()
             }
+        }
+        if out_low.ends_with(".mobi") || out_low.ends_with(".azw3") {
+            let m = apply_convert_opts(clone_meta(mbook.metadata), title, authors, tags, language, publisher, isbn, series, series_index, comments)
+            let chs = Vec.new<str>()
+            chs.push(mbook.html.clone())
+            let toc = Vec.new<str>()
+            toc.push(m.title.clone())
+            let cov = if !cover_path.is_empty() { load_cover_opt(cover_path) } else { mobi_cover_bytes(mbook) }
+            let mobi_bytes = caliblood.mobi_writer.build_mobi_book(m, chs, toc, cov)
+            std.sys.Fs.write(out_path, mobi_bytes)?
+            writeln("Converted $in_path -> $out_path")?
+            return ()
         }
         if out_low.ends_with(".epub") {
             let epub_bytes = caliblood.convert.mobi_to_epub(mbook, title, authors)
@@ -422,6 +757,37 @@ fn cmd_convert(args: Vec<str>) needs { std.sys.Fs, std.sys.Stdio } fails { std.s
                 return ()
             }
         }
+        if out_low.ends_with(".mobi") || out_low.ends_with(".azw3") {
+            let chapters = Vec.new<str>()
+            let ci: u64 = 0
+            while ci < kbook.chapters.len() {
+                let ch = kbook.chapters[ci]
+                let b = std.bytes.Bytes.new()
+                if !ch.title.is_empty() {
+                    b.push_str("<h2>${caliblood.xml.escape_xml(ch.title)}</h2>")
+                }
+                let pi: u64 = 0
+                while pi < ch.paragraphs.len() {
+                    b.push_str("<p>${caliblood.xml.escape_xml(ch.paragraphs[pi])}</p>")
+                    pi = pi + 1
+                }
+                chapters.push(try { b.to_str()? } catch { std.Malformed { .. } => "" })
+                ci = ci + 1
+            }
+            let toc = Vec.new<str>()
+            let ti: u64 = 0
+            while ti < kbook.toc_labels.len() {
+                toc.push(kbook.toc_labels[ti].clone())
+                ti = ti + 1
+            }
+            let m = apply_convert_opts(clone_meta(kbook.metadata), title, authors, tags, language, publisher, isbn, series, series_index, comments)
+            if toc.is_empty() { toc.push(m.title.clone()) }
+            let cov = if !cover_path.is_empty() { load_cover_opt(cover_path) } else { kfx_cover_bytes(kbook) }
+            let mobi_bytes = caliblood.mobi_writer.build_mobi_book(m, chapters, toc, cov)
+            std.sys.Fs.write(out_path, mobi_bytes)?
+            writeln("Converted $in_path -> $out_path")?
+            return ()
+        }
         if out_low.ends_with(".epub") {
             let epub_bytes = caliblood.convert.kfx_to_epub(kbook, title, authors)
             std.sys.Fs.write(out_path, epub_bytes)?
@@ -462,6 +828,28 @@ fn cmd_convert(args: Vec<str>) needs { std.sys.Fs, std.sys.Stdio } fails { std.s
                 return ()
             }
         }
+        if out_low.ends_with(".mobi") || out_low.ends_with(".azw3") {
+            let chapters = Vec.new<str>()
+            let ci: u64 = 0
+            while ci < book.chapter_count() {
+                let ch_html = try { book.chapter_xhtml(ci)? } catch { _ => "<p></p>" }
+                chapters.push(ch_html)
+                ci = ci + 1
+            }
+            let toc = Vec.new<str>()
+            let ti: u64 = 0
+            while ti < book.toc.len() {
+                toc.push(book.toc[ti].label.clone())
+                ti = ti + 1
+            }
+            let m = apply_convert_opts(clone_meta(book.metadata), title, authors, tags, language, publisher, isbn, series, series_index, comments)
+            if toc.is_empty() { toc.push(m.title.clone()) }
+            let cov = if !cover_path.is_empty() { load_cover_opt(cover_path) } else { book.extract_cover() }
+            let mobi_bytes = caliblood.mobi_writer.build_mobi_book(m, chapters, toc, cov)
+            std.sys.Fs.write(out_path, mobi_bytes)?
+            writeln("Converted $in_path -> $out_path")?
+            return ()
+        }
         if out_low.ends_with(".kfx") {
             let paras = Vec.new<str>()
             let toc_l = Vec.new<str>()
@@ -479,8 +867,9 @@ fn cmd_convert(args: Vec<str>) needs { std.sys.Fs, std.sys.Stdio } fails { std.s
                 }
                 ci = ci + 1
             }
-            let cov = book.extract_cover()
-            let kfx_bytes = caliblood.kfx_writer.build_kfx(book.metadata, paras, toc_l, cov)
+            let km = apply_convert_opts(clone_meta(book.metadata), title, authors, tags, language, publisher, isbn, series, series_index, comments)
+            let cov = if !cover_path.is_empty() { load_cover_opt(cover_path) } else { book.extract_cover() }
+            let kfx_bytes = caliblood.kfx_writer.build_kfx(km, paras, toc_l, cov)
             std.sys.Fs.write(out_path, kfx_bytes)?
             writeln("Converted $in_path -> $out_path")?
             return ()
@@ -548,13 +937,38 @@ fn cmd_convert(args: Vec<str>) needs { std.sys.Fs, std.sys.Stdio } fails { std.s
         return ()
     }
 
+    if out_low.ends_with(".mobi") || out_low.ends_with(".azw3") {
+        let raw_text = try {
+            std.sys.Fs.read_text(in_path)?
+        } catch {
+            _ => { std.sys.Stdio.eprintln("Failed to read text file: $in_path"); return () }
+        }
+        let is_md = in_low.ends_with(".md") || in_low.ends_with(".markdown")
+        let is_html = in_low.ends_with(".html") || in_low.ends_with(".htm") || in_low.ends_with(".xhtml")
+        let meta = caliblood.epub.Metadata.empty()
+        if !title.is_empty() { meta.title = title.clone() } else { meta.title = in_path.clone() }
+        if !authors.is_empty() { meta.creators = split_authors(authors) }
+        meta.language = "en".clone()
+        let m = apply_convert_opts(meta, title, authors, tags, language, publisher, isbn, series, series_index, comments)
+        let body_html = if is_html { raw_text.clone() } else { text_to_mobi_html(raw_text, is_md) }
+        let chapters = Vec.new<str>()
+        chapters.push(body_html)
+        let toc = Vec.new<str>()
+        toc.push(m.title.clone())
+        let cov = load_cover_opt(cover_path)
+        let mobi_bytes = caliblood.mobi_writer.build_mobi_book(m, chapters, toc, cov)
+        std.sys.Fs.write(out_path, mobi_bytes)?
+        writeln("Converted $in_path -> $out_path")?
+        return ()
+    }
+
     if out_low.ends_with(".kfx") {
         let text = try { std.sys.Fs.read_text(in_path)? } catch {
             _ => { std.sys.Stdio.eprintln("Failed to read text file: $in_path"); return () }
         }
         let meta = caliblood.epub.Metadata.empty()
-        meta.title = if title.is_empty() { in_path.clone() } else { title }
-        if !authors.is_empty() { meta.creators.push(authors) }
+        meta.title = if title.is_empty() { in_path.clone() } else { title.clone() }
+        if !authors.is_empty() { meta.creators.push(authors.clone()) }
         meta.language = "en"
         let paras = Vec.new<str>()
         let ls = text.lines()
@@ -566,7 +980,9 @@ fn cmd_convert(args: Vec<str>) needs { std.sys.Fs, std.sys.Stdio } fails { std.s
         }
         let toc_l = Vec.new<str>()
         toc_l.push(meta.title.clone())
-        let kfx_bytes = caliblood.kfx_writer.build_kfx(meta, paras, toc_l, Option.None)
+        let km = apply_convert_opts(meta, title, authors, tags, language, publisher, isbn, series, series_index, comments)
+        let kcov = load_cover_opt(cover_path)
+        let kfx_bytes = caliblood.kfx_writer.build_kfx(km, paras, toc_l, kcov)
         std.sys.Fs.write(out_path, kfx_bytes)?
         writeln("Converted $in_path -> $out_path")?
         return ()
@@ -910,51 +1326,199 @@ fn format_db_err(e: caliblood.calibredb.DbError) -> str {
     }
 }
 
-fn cmd_calibredb(args: Vec<str>) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
+fn print_calibredb_help() needs { std.sys.Stdio } fails { std.sys.IoError } {
+    writeln("Usage: caliblood calibredb <command> [options]")?
+    writeln("")?
+    writeln("Commands:")?
+    writeln("  list             List books (--fields, --sort-by, --ascending, --limit, --offset, --search, --for-machine)")?
+    writeln("  search           Search books and print matching ids (--search or positional query)")?
+    writeln("  show_metadata    Show metadata for a book id (--json)")?
+    writeln("  set_metadata     Update metadata for a book id (--title, --authors, --tags, ...)")?
+    writeln("  list_formats     List formats for a book id")?
+    writeln("  list_categories  List category counts")?
+    writeln("  custom_columns   List custom columns")?
+    writeln("  saved_searches   List saved searches")?
+    writeln("  check_library    Check format files exist (--json)")?
+    writeln("  export           Export a book's format files (<id> --to-dir <DIR>)")?
+    writeln("  embed_metadata   Embed library metadata into a book's EPUB")?
+    writeln("  add              Add a file as a new book (<file> [--title T] [--authors A])")?
+    writeln("  remove           Remove a book and its files (<id>)")?
+    writeln("  add_format       Add/replace a format (<id> <file>)")?
+    writeln("  remove_format    Remove a format (<id> <FORMAT>)")?
+    writeln("  backup_metadata  Write metadata.opf files (--all)")?
+    writeln("  catalog          Generate a catalog (--format csv|json|bibtex [--search Q] [-o FILE])")?
+    writeln("  clone            Clone the library (<destination>)")?
+    writeln("  restore_database Restore metadata.db from .caliblood-backups or --from <backup>")?
+    writeln("  fts_index        Build full-text search index (.caliblood/fts.db)")?
+    writeln("  fts_search       Search full-text index (<query> [--json])")?
+    writeln("")?
+    writeln("Global options:")?
+    writeln("  --with-library <DIR>   Path to Calibre library (env CALIBRE_LIBRARY fallback)")?
+    writeln("  --version              Print version")?
+    writeln("  --help                 Show help")?
+}
+
+fn print_calibredb_sub_help(sub: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    if sub == "list" {
+        writeln("Usage: calibredb list [--fields F1,F2] [--sort-by F] [--ascending|--descending] [--limit N] [--offset N] [--search QUERY] [--for-machine] [--with-library DIR]")?
+    } else if sub == "search" {
+        writeln("Usage: calibredb search <query> [--search QUERY] [--with-library DIR]")?
+    } else if sub == "show_metadata" {
+        writeln("Usage: calibredb show_metadata <id> [--json] [--with-library DIR]")?
+    } else if sub == "set_metadata" {
+        writeln("Usage: calibredb set_metadata <id> [--title S] [--title-sort S] [--authors A,B] [--author-sort S] [--series S] [--index N] [--comments S] [--tags T1,T2] [--publisher P] [--languages en,fr] [--rating N] [--pubdate S] [--identifiers type:val,...]")?
+    } else if sub == "list_formats" {
+        writeln("Usage: calibredb list_formats <id> [--json]")?
+    } else if sub == "export" {
+        writeln("Usage: calibredb export <id> --to-dir <DIR>")?
+    } else if sub == "add" {
+        writeln("Usage: calibredb add <file> [--title S] [--authors S]")?
+    } else if sub == "remove" {
+        writeln("Usage: calibredb remove <id>")?
+    } else if sub == "add_format" {
+        writeln("Usage: calibredb add_format <id> <file>")?
+    } else if sub == "remove_format" {
+        writeln("Usage: calibredb remove_format <id> <FORMAT>")?
+    } else if sub == "backup_metadata" {
+        writeln("Usage: calibredb backup_metadata [--all]")?
+    } else if sub == "catalog" {
+        writeln("Usage: calibredb catalog [--format csv|json|bibtex] [--search QUERY] [-o FILE]")?
+    } else if sub == "clone" {
+        writeln("Usage: calibredb clone <destination>")?
+    } else if sub == "restore_database" {
+        writeln("Usage: calibredb restore_database [--from <backup-file>]")?
+    } else if sub == "fts_search" {
+        writeln("Usage: calibredb fts_search <query> [--json]")?
+    } else {
+        writeln("Usage: calibredb $sub [options] (run 'calibredb --help' for the command list)")?
+    }
+}
+
+fn cmd_calibredb(args: Vec<str>) needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError } {
     if args.len() < 2 {
-        writeln("Usage: caliblood calibredb <list|search|show_metadata|set_metadata|list_categories|custom_columns|saved_searches|check_library|export|embed_metadata> [options]")?
+        print_calibredb_help()?
         return ()
     }
-    let sub = args[1]
+    if args[1] == "--help" || args[1] == "-h" || args[1] == "help" {
+        print_calibredb_help()?
+        return ()
+    }
+    if args[1] == "--version" || args[1] == "-V" {
+        writeln("caliblood $CALIBLOOD_VERSION")?
+        return ()
+    }
+    let sub = args[1].replace("-", "_")
+    let hi: u64 = 2
+    while hi < args.len() {
+        if args[hi] == "--help" || args[hi] == "-h" {
+            print_calibredb_sub_help(sub)?
+            return ()
+        }
+        hi = hi + 1
+    }
     let lib_path = caliblood.calibredb.default_library_path()
     let search = ""
+    let fields = ""
     let sort_by = "id"
     let limit: u64 = 0
+    let offset: u64 = 0
+    let descending = false
     let for_machine = false
+    let json_out = false
+    let all_flag = false
     let to_dir = ""
+    let output = ""
+    let catalog_fmt = "csv"
+    let from_path = ""
+    let dest_path = ""
     let pos = Vec.new<str>()
     let title_opt: Option<str> = Option.None
+    let title_sort_opt: Option<str> = Option.None
+    let authors_raw: Option<str> = Option.None
+    let author_sort_opt: Option<str> = Option.None
     let series_opt: Option<str> = Option.None
     let index_opt: Option<str> = Option.None
     let comments_opt: Option<str> = Option.None
+    let tags_raw: Option<str> = Option.None
+    let publisher_opt: Option<str> = Option.None
+    let languages_raw: Option<str> = Option.None
+    let rating_opt: Option<str> = Option.None
+    let pubdate_opt: Option<str> = Option.None
+    let identifiers_raw: Option<str> = Option.None
 
     let i = 2
     while i < args.len() {
         let a = args[i]
-        if a == "--with-library" || a == "--library-path" {
+        let opt = if a.starts_with("--") { a.replace("_", "-") } else { a.clone() }
+        if opt == "--with-library" || opt == "--library-path" || opt == "--library" {
             if i + 1 < args.len() { lib_path = args[i + 1].clone(); i = i + 2; continue }
-        } else if a == "--search" || a == "-s" {
+        } else if opt == "--search" || opt == "-s" {
             if i + 1 < args.len() { search = args[i + 1].clone(); i = i + 2; continue }
-        } else if a == "--sort-by" {
+        } else if opt == "--fields" || opt == "--list-fields" {
+            if i + 1 < args.len() { fields = args[i + 1].clone(); i = i + 2; continue }
+        } else if opt == "--sort-by" {
             if i + 1 < args.len() { sort_by = args[i + 1].clone(); i = i + 2; continue }
-        } else if a == "--limit" {
+        } else if opt == "--limit" {
             if i + 1 < args.len() {
                 limit = try { std.num.parse_u64(args[i + 1])? } catch { _ => 0 }
                 i = i + 2
                 continue
             }
-        } else if a == "--for-machine" || a == "--all" {
+        } else if opt == "--offset" {
+            if i + 1 < args.len() {
+                offset = try { std.num.parse_u64(args[i + 1])? } catch { _ => 0 }
+                i = i + 2
+                continue
+            }
+        } else if opt == "--ascending" {
+            descending = false; i = i + 1; continue
+        } else if opt == "--descending" {
+            descending = true; i = i + 1; continue
+        } else if opt == "--for-machine" {
             for_machine = true; i = i + 1; continue
-        } else if a == "--to-dir" {
+        } else if opt == "--all" {
+            all_flag = true; for_machine = true; i = i + 1; continue
+        } else if opt == "--json" {
+            json_out = true; i = i + 1; continue
+        } else if opt == "--to-dir" {
             if i + 1 < args.len() { to_dir = args[i + 1].clone(); i = i + 2; continue }
-        } else if a == "--title" {
+        } else if opt == "--output" || opt == "-o" {
+            if i + 1 < args.len() { output = args[i + 1].clone(); i = i + 2; continue }
+        } else if opt == "--format" || opt == "--catalog-format" {
+            if i + 1 < args.len() { catalog_fmt = args[i + 1].clone(); i = i + 2; continue }
+        } else if opt == "--from" {
+            if i + 1 < args.len() { from_path = args[i + 1].clone(); i = i + 2; continue }
+        } else if opt == "--to" || opt == "--destination" {
+            if i + 1 < args.len() { dest_path = args[i + 1].clone(); i = i + 2; continue }
+        } else if opt == "--title" {
             if i + 1 < args.len() { title_opt = Option.Some(args[i + 1].clone()); i = i + 2; continue }
-        } else if a == "--series" {
+        } else if opt == "--title-sort" {
+            if i + 1 < args.len() { title_sort_opt = Option.Some(args[i + 1].clone()); i = i + 2; continue }
+        } else if opt == "--authors" {
+            if i + 1 < args.len() { authors_raw = Option.Some(args[i + 1].clone()); i = i + 2; continue }
+        } else if opt == "--author-sort" {
+            if i + 1 < args.len() { author_sort_opt = Option.Some(args[i + 1].clone()); i = i + 2; continue }
+        } else if opt == "--series" {
             if i + 1 < args.len() { series_opt = Option.Some(args[i + 1].clone()); i = i + 2; continue }
-        } else if a == "--index" {
+        } else if opt == "--index" || opt == "--series-index" {
             if i + 1 < args.len() { index_opt = Option.Some(args[i + 1].clone()); i = i + 2; continue }
-        } else if a == "--comments" {
+        } else if opt == "--comments" {
             if i + 1 < args.len() { comments_opt = Option.Some(args[i + 1].clone()); i = i + 2; continue }
+        } else if opt == "--tags" {
+            if i + 1 < args.len() { tags_raw = Option.Some(args[i + 1].clone()); i = i + 2; continue }
+        } else if opt == "--publisher" {
+            if i + 1 < args.len() { publisher_opt = Option.Some(args[i + 1].clone()); i = i + 2; continue }
+        } else if opt == "--languages" || opt == "--language" {
+            if i + 1 < args.len() { languages_raw = Option.Some(args[i + 1].clone()); i = i + 2; continue }
+        } else if opt == "--rating" {
+            if i + 1 < args.len() { rating_opt = Option.Some(args[i + 1].clone()); i = i + 2; continue }
+        } else if opt == "--pubdate" {
+            if i + 1 < args.len() { pubdate_opt = Option.Some(args[i + 1].clone()); i = i + 2; continue }
+        } else if opt == "--identifiers" {
+            if i + 1 < args.len() { identifiers_raw = Option.Some(args[i + 1].clone()); i = i + 2; continue }
+        } else if a.starts_with("-") {
+            std.sys.Stdio.eprintln("calibredb $sub: unknown option $a")
+            return ()
         } else {
             pos.push(a.clone())
         }
@@ -963,7 +1527,8 @@ fn cmd_calibredb(args: Vec<str>) needs { std.sys.Env, std.sys.Fs, std.sys.Proces
 
     try {
         if sub == "list" {
-            caliblood.calibredb.cmd_list(lib_path, search, sort_by, limit, for_machine)?
+            let machine = for_machine || json_out
+            caliblood.calibredb.cmd_list(lib_path, search, fields, sort_by, descending, limit, offset, machine)?
         } else if sub == "search" {
             let q = if !pos.is_empty() { std.text.join(pos, " ") } else { search }
             caliblood.calibredb.cmd_search(lib_path, q)?
@@ -973,14 +1538,76 @@ fn cmd_calibredb(args: Vec<str>) needs { std.sys.Env, std.sys.Fs, std.sys.Proces
                 return ()
             }
             let id = try { std.num.parse_u64(pos[0])? } catch { _ => 0 }
-            caliblood.calibredb.cmd_show_metadata(lib_path, id)?
+            caliblood.calibredb.cmd_show_metadata(lib_path, id, for_machine || json_out)?
         } else if sub == "set_metadata" {
             if pos.is_empty() {
                 std.sys.Stdio.eprintln("calibredb set_metadata: missing <id>")
                 return ()
             }
             let id = try { std.num.parse_u64(pos[0])? } catch { _ => 0 }
-            caliblood.calibredb.cmd_set_metadata(lib_path, id, title_opt, series_opt, index_opt, comments_opt)?
+            let upd = caliblood.calibredb.MetaUpdate.empty()
+            upd.title = title_opt
+            upd.title_sort = title_sort_opt
+            match authors_raw {
+                Option.Some(v) => { upd.authors = Option.Some(split_trimmed(v)) }
+                Option.None => {}
+            }
+            upd.author_sort = author_sort_opt
+            upd.series = series_opt
+            upd.series_index = index_opt
+            upd.comments = comments_opt
+            match tags_raw {
+                Option.Some(v) => { upd.tags = Option.Some(split_trimmed(v)) }
+                Option.None => {}
+            }
+            upd.publisher = publisher_opt
+            match languages_raw {
+                Option.Some(v) => { upd.languages = Option.Some(split_trimmed(v)) }
+                Option.None => {}
+            }
+            upd.rating = rating_opt
+            upd.pubdate = pubdate_opt
+            match identifiers_raw {
+                Option.Some(v) => { upd.identifiers = Option.Some(split_trimmed(v)) }
+                Option.None => {}
+            }
+            caliblood.calibredb.cmd_set_metadata(lib_path, id, move upd)?
+        } else if sub == "list_formats" {
+            if pos.is_empty() {
+                std.sys.Stdio.eprintln("calibredb list_formats: missing <id>")
+                return ()
+            }
+            let id = try { std.num.parse_u64(pos[0])? } catch { _ => 0 }
+            let rows = caliblood.calibredb.cmd_list_formats(lib_path, id)?
+            if for_machine || json_out {
+                let out = std.bytes.Bytes.new()
+                out.push_byte(91)
+                let ri: u64 = 0
+                while ri < rows.len() {
+                    if ri > 0 { out.push_byte(44) }
+                    let r = rows[ri]
+                    let fmt = if r.len() > 0 { r[0] } else { "" }
+                    let nm = if r.len() > 1 { r[1] } else { "" }
+                    let sz = if r.len() > 2 { r[2] } else { "0" }
+                    out.push_str("{\"format\":${caliblood.api.json_quote(fmt)},\"name\":${caliblood.api.json_quote(nm)},\"size\":$sz}")
+                    ri = ri + 1
+                }
+                out.push_byte(93)
+                out.push_byte(10)
+                let text = try { out.to_str()? } catch { std.Malformed { .. } => "[]" }
+                std.sys.Stdio.write_out(text)?
+            } else {
+                writeln("Format\tName\tSize")?
+                let ri: u64 = 0
+                while ri < rows.len() {
+                    let r = rows[ri]
+                    let fmt = if r.len() > 0 { r[0] } else { "" }
+                    let nm = if r.len() > 1 { r[1] } else { "" }
+                    let sz = if r.len() > 2 { r[2] } else { "0" }
+                    writeln("$fmt\t$nm\t$sz")?
+                    ri = ri + 1
+                }
+            }
         } else if sub == "list_categories" {
             caliblood.calibredb.cmd_list_categories(lib_path)?
         } else if sub == "custom_columns" {
@@ -988,7 +1615,7 @@ fn cmd_calibredb(args: Vec<str>) needs { std.sys.Env, std.sys.Fs, std.sys.Proces
         } else if sub == "saved_searches" {
             caliblood.calibredb.cmd_saved_searches(lib_path)?
         } else if sub == "check_library" {
-            caliblood.calibredb.cmd_check_library(lib_path)?
+            caliblood.calibredb.cmd_check_library(lib_path, for_machine || json_out)?
         } else if sub == "export" {
             if pos.is_empty() || to_dir.is_empty() {
                 std.sys.Stdio.eprintln("calibredb export: usage: export <id> --to-dir <DIR>")
@@ -1008,7 +1635,7 @@ fn cmd_calibredb(args: Vec<str>) needs { std.sys.Env, std.sys.Fs, std.sys.Proces
                 std.sys.Stdio.eprintln("calibredb add: missing <file>")
                 return ()
             }
-            caliblood.calibredb.cmd_add(lib_path, pos[0], title_opt, Option.None)?
+            caliblood.calibredb.cmd_add(lib_path, pos[0], title_opt, authors_raw)?
         } else if sub == "remove" {
             if pos.is_empty() {
                 std.sys.Stdio.eprintln("calibredb remove: missing <id>")
@@ -1031,9 +1658,26 @@ fn cmd_calibredb(args: Vec<str>) needs { std.sys.Env, std.sys.Fs, std.sys.Proces
             let id = try { std.num.parse_u64(pos[0])? } catch { _ => 0 }
             caliblood.calibredb.cmd_remove_format(lib_path, id, pos[1])?
         } else if sub == "backup_metadata" {
-            caliblood.calibredb.cmd_backup_metadata(lib_path, for_machine)?
+            caliblood.calibredb.cmd_backup_metadata(lib_path, all_flag || for_machine)?
+        } else if sub == "catalog" {
+            caliblood.calibredb.cmd_catalog(lib_path, catalog_fmt, search, output)?
+        } else if sub == "clone" {
+            let dst = if !dest_path.is_empty() { dest_path.clone() } else if !pos.is_empty() { pos[0].clone() } else { "".clone() }
+            caliblood.calibredb.cmd_clone(lib_path, dst)?
+        } else if sub == "restore_database" {
+            let from = if !from_path.is_empty() { from_path.clone() } else if !pos.is_empty() { pos[0].clone() } else { "".clone() }
+            let _ = caliblood.calibredb.cmd_restore_database(lib_path, from)?
+        } else if sub == "fts_index" {
+            caliblood.calibredb.cmd_fts_index(lib_path)?
+        } else if sub == "fts_search" {
+            let q = if !pos.is_empty() { std.text.join(pos, " ") } else { search }
+            if q.is_empty() {
+                std.sys.Stdio.eprintln("calibredb fts_search: missing <query>")
+                return ()
+            }
+            caliblood.calibredb.cmd_fts_search(lib_path, q, for_machine || json_out)?
         } else {
-            std.sys.Stdio.eprintln("calibredb: unknown command '$sub'")
+            std.sys.Stdio.eprintln("calibredb: unknown command '${args[1]}' (try 'calibredb --help')")
         }
     } catch {
         caliblood.calibredb.DbError.SqlFailed { msg } => std.sys.Stdio.eprintln("calibredb SQL error: $msg"),
@@ -1044,17 +1688,190 @@ fn cmd_calibredb(args: Vec<str>) needs { std.sys.Env, std.sys.Fs, std.sys.Proces
     }
 }
 
-pub fn main() needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
-    let args = std.os.args()
-    if args.len() == 0 || args[0] == "-h" || args[0] == "--help" {
+fn count_words_simple(s: str) -> u64 {
+    let lines = s.lines()
+    let count: u64 = 0
+    let li: u64 = 0
+    while li < lines.len() {
+        let parts = lines[li].split(" ")
+        let pi: u64 = 0
+        while pi < parts.len() {
+            if !parts[pi].trim().is_empty() { count = count + 1 }
+            pi = pi + 1
+        }
+        li = li + 1
+    }
+    count
+}
+
+fn cmd_inspect(args: Vec<str>) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    if args.len() < 2 {
+        std.sys.Stdio.eprintln("inspect: usage: caliblood inspect <file-or-library> [--json]")
+        return ()
+    }
+    let target = args[1]
+    let json_out = false
+    let ai: u64 = 2
+    while ai < args.len() {
+        if args[ai] == "--json" { json_out = true }
+        ai = ai + 1
+    }
+    let target_low = std.text.ascii_lower_str(target)
+    // Resolve library directory (accept either the library dir or its metadata.db).
+    let lib_dir = target.clone()
+    if target_low.ends_with("metadata.db") {
+        let cut = if target.len() >= 11 { target.len() - 11 } else { 0 }
+        lib_dir = target[0..cut].clone().replace("\\", "/")
+        if lib_dir.ends_with("/") && lib_dir.len() > 1 {
+            lib_dir = lib_dir[0..(lib_dir.len() - 1)].clone()
+        }
+    }
+    let db_file = caliblood.calibredb.join_lib_path(lib_dir, "metadata.db")
+    let is_library = try { std.sys.Fs.exists(db_file)? } catch { _ => false }
+    if is_library {
+        let stats = try {
+            let out = Vec.new<Vec<Vec<str>>>()
+            out.push(caliblood.calibredb.query_rows(lib_dir, "SELECT COUNT(*) FROM books;")?)
+            out.push(caliblood.calibredb.query_rows(lib_dir, "SELECT COUNT(*) FROM authors;")?)
+            out.push(caliblood.calibredb.query_rows(lib_dir, "SELECT COUNT(*) FROM tags;")?)
+            out.push(caliblood.calibredb.query_rows(lib_dir, "SELECT COUNT(*) FROM series;")?)
+            out.push(caliblood.calibredb.query_rows(lib_dir, "SELECT COUNT(*) FROM publishers;")?)
+            out.push(caliblood.calibredb.query_rows(lib_dir, "SELECT COUNT(*), COUNT(DISTINCT format) FROM data;")?)
+            out
+        } catch {
+            e => {
+                std.sys.Stdio.eprintln(format_db_err(e))
+                return ()
+            }
+        }
+        let books = if stats.len() > 0 && stats[0].len() > 0 && stats[0][0].len() > 0 { stats[0][0][0] } else { "0" }
+        let authors = if stats.len() > 1 && stats[1].len() > 0 && stats[1][0].len() > 0 { stats[1][0][0] } else { "0" }
+        let tags = if stats.len() > 2 && stats[2].len() > 0 && stats[2][0].len() > 0 { stats[2][0][0] } else { "0" }
+        let series = if stats.len() > 3 && stats[3].len() > 0 && stats[3][0].len() > 0 { stats[3][0][0] } else { "0" }
+        let publishers = if stats.len() > 4 && stats[4].len() > 0 && stats[4][0].len() > 0 { stats[4][0][0] } else { "0" }
+        let fmt_count = if stats.len() > 5 && stats[5].len() > 0 && stats[5][0].len() > 0 { stats[5][0][0] } else { "0" }
+        let fmt_kinds = if stats.len() > 5 && stats[5].len() > 0 && stats[5][0].len() > 1 { stats[5][0][1] } else { "0" }
+        if json_out {
+            let line = "{\"kind\":\"library\",\"path\":${caliblood.api.json_quote(target)},\"books\":$books,\"authors\":$authors,\"tags\":$tags,\"series\":$series,\"publishers\":$publishers,\"formats\":$fmt_count,\"format_kinds\":$fmt_kinds}"
+            writeln(line)?
+        } else {
+            writeln("Library            : $target")?
+            writeln("Books              : $books")?
+            writeln("Authors            : $authors")?
+            writeln("Tags               : $tags")?
+            writeln("Series             : $series")?
+            writeln("Publishers         : $publishers")?
+            writeln("Formats            : $fmt_count ($fmt_kinds distinct)")?
+        }
+        return ()
+    }
+    let data = try { std.sys.Fs.read(target)? } catch {
+        std.sys.IoError { .. } => {
+            std.sys.Stdio.eprintln("inspect: cannot read file or library: $target")
+            return ()
+        }
+    }
+    if caliblood.mobi.is_mobi_or_azw3(data.view_of()) || target_low.ends_with(".mobi") || target_low.ends_with(".azw3") || target_low.ends_with(".prc") {
+        let mbook = try { caliblood.mobi.MobiBook.open(data.view_of())? } catch {
+            _ => { std.sys.Stdio.eprintln("inspect: invalid MOBI/AZW3 file: $target"); return () }
+        }
+        if json_out { writeln(caliblood.api.mobi_meta_json(mbook))? }
+        else {
+            let mkind = if mbook.is_azw3 { "AZW3/KF8" } else { "MOBI" }
+            writeln("Format              : $mkind")?
+            writeln("Title               : ${mbook.metadata.title}")?
+            if !mbook.metadata.creators.is_empty() { writeln("Author(s)           : ${std.text.join(mbook.metadata.creators, " & ")}")? }
+            writeln("Records             : ${mbook.record_count}")?
+            writeln("Compression         : ${mbook.compression}")?
+            writeln("Images              : ${mbook.images.len()}")?
+            writeln("Bytes               : ${data.len()}")?
+        }
+        return ()
+    }
+    if caliblood.kfx.is_kfx(data.view_of()) || target_low.ends_with(".kfx") || target_low.ends_with(".azw8") {
+        let kbook = try { caliblood.kfx.KfxBook.open(data.view_of())? } catch {
+            _ => { std.sys.Stdio.eprintln("inspect: invalid KFX file: $target"); return () }
+        }
+        if json_out { writeln(caliblood.api.kfx_meta_json(kbook))? }
+        else {
+            writeln("Format              : KFX")?
+            writeln("Title               : ${kbook.metadata.title}")?
+            writeln("Chapters            : ${kbook.chapters.len()}")?
+            writeln("Images              : ${kbook.media.len()}")?
+            writeln("Bytes               : ${data.len()}")?
+        }
+        return ()
+    }
+    if target_low.ends_with(".epub") {
+        let book = try { caliblood.epub.Epub.open(move data)? } catch {
+            e => { std.sys.Stdio.eprintln(format_epub_err(e)); return () }
+        }
+        if json_out { writeln(caliblood.api.epub_meta_json(book))? }
+        else {
+            writeln("Format              : EPUB ${book.version}")?
+            writeln("Title               : ${book.metadata.title}")?
+            if !book.metadata.creators.is_empty() { writeln("Author(s)           : ${std.text.join(book.metadata.creators, " & ")}")? }
+            writeln("Chapters            : ${book.chapter_count()}")?
+            writeln("TOC entries         : ${book.toc.len()}")?
+            writeln("Cover               : ${book.metadata.cover_href}")?
+        }
+        return ()
+    }
+    let ext = target_low.clone()
+    if target_low.ends_with(".txt") || target_low.ends_with(".md") || target_low.ends_with(".markdown") || target_low.ends_with(".html") || target_low.ends_with(".htm") {
+        let text = std.text.from_utf8_lossy(data.view_of())
+        let lines = text.lines().len()
+        let words = count_words_simple(text)
+        if json_out {
+            writeln("{\"kind\":\"text\",\"path\":${caliblood.api.json_quote(target)},\"bytes\":${data.len()},\"lines\":$lines,\"words\":$words}")?
+        } else {
+            writeln("Format              : ${ext}")?
+            writeln("Bytes               : ${data.len()}")?
+            writeln("Lines               : $lines")?
+            writeln("Words               : $words")?
+        }
+        return ()
+    }
+    if json_out {
+        writeln("{\"kind\":\"file\",\"path\":${caliblood.api.json_quote(target)},\"bytes\":${data.len()}}")?
+    } else {
+        writeln("Path                : $target")?
+        writeln("Bytes               : ${data.len()}")?
+    }
+}
+
+
+pub fn main() needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError } {
+    let args = normalize_args(std.os.args())
+    if args.len() == 0 {
         print_usage()?
         return ()
     }
     let sub = args[0]
+    if sub == "-h" || sub == "--help" || sub == "help" {
+        print_usage()?
+        return ()
+    }
+    if sub == "--version" || sub == "-V" || sub == "version" {
+        writeln("caliblood $CALIBLOOD_VERSION")?
+        return ()
+    }
+    if sub != "calibredb" && args.len() > 1 {
+        let hscan: u64 = 1
+        while hscan < args.len() {
+            if args[hscan] == "--help" || args[hscan] == "-h" {
+                print_command_help(sub)?
+                return ()
+            }
+            hscan = hscan + 1
+        }
+    }
     if sub == "calibredb" {
         cmd_calibredb(args)?
     } else if sub == "meta" {
         cmd_meta(args, 1)?
+    } else if sub == "inspect" {
+        cmd_inspect(args)?
     } else if sub == "polish" {
         cmd_polish(args)?
     } else if sub == "convert" {
@@ -1071,7 +1888,11 @@ pub fn main() needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } 
         cmd_search(args)?
     } else if sub == "chapter" {
         cmd_chapter(args)?
-    } else {
+    } else if sub.starts_with("-") {
+        std.sys.Stdio.eprintln("caliblood: unknown option $sub (try --help)")
+    } else if std.sys.Fs.exists(sub)? {
         cmd_meta(args, 0)?
+    } else {
+        std.sys.Stdio.eprintln("caliblood: unknown command '$sub' (try --help)")
     }
 }
