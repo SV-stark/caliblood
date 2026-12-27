@@ -1,0 +1,10 @@
+Package {
+    name: "caliblood_gui"
+    version: "0.8.0"
+    entry: "caliblood_gui.main"
+    deps: [
+        Dep { name: "caliblood", source: .Path { path: ".." }, caps: [.Clock, .Fs, .Net, .Process, .Env, .Stdio, .Db] }
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
+        Dep { name: "ui.app", source: .Blood, allow_ffi: true }
+    ]
+}

@@ -1,0 +1,1329 @@
+namespace caliblood_gui.main
+
+// Native desktop Calibre-style library manager built on Blood `ui`, `ui.app`, `ui.desktop`,
+// and `caliblood.calibredb` / `caliblood.engine`.
+
+@derive(Copy, Eq)
+pub enum SortCol {
+    Id,
+    Title,
+    Author,
+    Series,
+    Rating,
+    Year,
+}
+
+@derive(Copy, Eq)
+pub enum ModalMode {
+    None,
+    EditMeta,
+    OpenLib,
+    AddBook,
+    ExportBook,
+    ConfirmRemove,
+}
+
+@derive(Copy, Eq)
+pub enum TagGroup {
+    None,
+    Authors,
+    Series,
+    Tags,
+    Formats,
+    Languages,
+}
+
+pub enum Msg {
+    Noop,
+    ToggleTheme,
+    ToggleSidebar,
+    ToggleFuzzy,
+    Refresh,
+    BackupDb,
+    OpenLibModal,
+    LibInputChanged { value: str },
+    OpenLibSubmit,
+    AddBookOpen,
+    AddBookInputChanged { value: str },
+    AddBookSubmit,
+    ExportOpen,
+    ExportInputChanged { value: str },
+    ExportSubmit,
+    OpenReader,
+    EditMetaOpen,
+    EditMetaCancel,
+    EditMetaSave,
+    EditTitle { value: str },
+    EditAuthors { value: str },
+    EditSeries { value: str },
+    EditSeriesIndex { value: str },
+    EditPublisher { value: str },
+    EditTags { value: str },
+    EditLang { value: str },
+    EditRating { value: str },
+    EditComments { value: str },
+    RemoveOpen,
+    RemoveCancel,
+    RemoveConfirm,
+    SearchChanged { value: str },
+    SearchClear,
+    FilterAll,
+    FilterSet { query: str },
+    ToggleGroup { group: TagGroup },
+    SortBy { col: SortCol },
+    SelectBook { idx: u64 },
+    SelectNext,
+    SelectPrev,
+    CloseModal,
+}
+
+pub struct Palette {
+    pub bg: ui.Color
+    pub surface: ui.Color
+    pub surface_elev: ui.Color
+    pub panel: ui.Color
+    pub toolbar: ui.Color
+    pub row_alt: ui.Color
+    pub row_sel: ui.Color
+    pub hover: ui.Color
+    pub border: ui.Color
+    pub divider: ui.Color
+    pub text: ui.Color
+    pub muted: ui.Color
+    pub dim: ui.Color
+    pub accent: ui.Color
+    pub accent_hover: ui.Color
+    pub accent_pressed: ui.Color
+    pub accent_text: ui.Color
+    pub spine: ui.Color
+    pub danger: ui.Color
+    pub ok: ui.Color
+    pub star: ui.Color
+    pub badge_bg: ui.Color
+    pub badge_text: ui.Color
+    pub chip_bg: ui.Color
+    pub chip_border: ui.Color
+}
+
+fn palette_dark() -> Palette {
+    Palette {
+        bg: ui.Color.from_rgb(0x110c0e, 1.0),
+        surface: ui.Color.from_rgb(0x1a1316, 1.0),
+        surface_elev: ui.Color.from_rgb(0x23191e, 1.0),
+        panel: ui.Color.from_rgb(0x150f12, 1.0),
+        toolbar: ui.Color.from_rgb(0x1f161a, 1.0),
+        row_alt: ui.Color.from_rgb(0x161013, 1.0),
+        row_sel: ui.Color.from_rgb(0x47141e, 1.0),
+        hover: ui.Color.from_rgb(0x2c1b22, 1.0),
+        border: ui.Color.from_rgb(0x3a232b, 1.0),
+        divider: ui.Color.from_rgb(0x2e1c23, 1.0),
+        text: ui.Color.from_rgb(0xf4edef, 1.0),
+        muted: ui.Color.from_rgb(0xb49ea5, 1.0),
+        dim: ui.Color.from_rgb(0x7c666d, 1.0),
+        accent: ui.Color.from_rgb(0xc81e3a, 1.0),
+        accent_hover: ui.Color.from_rgb(0xdf2645, 1.0),
+        accent_pressed: ui.Color.from_rgb(0x9e152c, 1.0),
+        accent_text: ui.Color.from_rgb(0xffffff, 1.0),
+        spine: ui.Color.from_rgb(0x8e1226, 1.0),
+        danger: ui.Color.from_rgb(0xff4d5e, 1.0),
+        ok: ui.Color.from_rgb(0x4ec48b, 1.0),
+        star: ui.Color.from_rgb(0xf5bc4c, 1.0),
+        badge_bg: ui.Color.from_rgb(0x36131b, 1.0),
+        badge_text: ui.Color.from_rgb(0xffb8c3, 1.0),
+        chip_bg: ui.Color.from_rgb(0x451620, 1.0),
+        chip_border: ui.Color.from_rgb(0x8a2638, 1.0),
+    }
+}
+
+fn palette_light() -> Palette {
+    Palette {
+        bg: ui.Color.from_rgb(0xf5eff0, 1.0),
+        surface: ui.Color.from_rgb(0xffffff, 1.0),
+        surface_elev: ui.Color.from_rgb(0xfbf7f8, 1.0),
+        panel: ui.Color.from_rgb(0xfaf4f5, 1.0),
+        toolbar: ui.Color.from_rgb(0xeee5e7, 1.0),
+        row_alt: ui.Color.from_rgb(0xf9f3f4, 1.0),
+        row_sel: ui.Color.from_rgb(0xf8d2d9, 1.0),
+        hover: ui.Color.from_rgb(0xf3e1e5, 1.0),
+        border: ui.Color.from_rgb(0xdcc8cd, 1.0),
+        divider: ui.Color.from_rgb(0xe6d6da, 1.0),
+        text: ui.Color.from_rgb(0x23171a, 1.0),
+        muted: ui.Color.from_rgb(0x6d565c, 1.0),
+        dim: ui.Color.from_rgb(0x988187, 1.0),
+        accent: ui.Color.from_rgb(0xa8142d, 1.0),
+        accent_hover: ui.Color.from_rgb(0xc21835, 1.0),
+        accent_pressed: ui.Color.from_rgb(0x820f22, 1.0),
+        accent_text: ui.Color.from_rgb(0xffffff, 1.0),
+        spine: ui.Color.from_rgb(0x7d0d20, 1.0),
+        danger: ui.Color.from_rgb(0xb81d2c, 1.0),
+        ok: ui.Color.from_rgb(0x248252, 1.0),
+        star: ui.Color.from_rgb(0xcf8700, 1.0),
+        badge_bg: ui.Color.from_rgb(0xfae2e6, 1.0),
+        badge_text: ui.Color.from_rgb(0x891024, 1.0),
+        chip_bg: ui.Color.from_rgb(0xf7d7de, 1.0),
+        chip_border: ui.Color.from_rgb(0xd17e8e, 1.0),
+    }
+}
+
+pub struct AppState {
+    pub dark: bool
+    pub show_sidebar: bool
+    pub fuzzy_mode: bool
+    pub lib_path: str
+    pub lib_input: str
+    pub add_input: str
+    pub export_input: str
+    pub snap: caliblood_gui.library.LibrarySnapshot
+    pub visible: Vec<u64>        // indices into snap.books
+    pub selected_idx: Option<u64>
+    pub search_text: str
+    pub active_filter: str       // facet filter e.g. "author:..." or "format:EPUB"
+    pub expanded_group: TagGroup
+    pub sort_col: SortCol
+    pub sort_asc: bool
+    pub modal: ModalMode
+    pub status: str
+    pub status_is_err: bool
+    // Edit metadata form fields
+    pub ed_title: str
+    pub ed_authors: str
+    pub ed_series: str
+    pub ed_series_index: str
+    pub ed_publisher: str
+    pub ed_tags: str
+    pub ed_lang: str
+    pub ed_rating: str
+    pub ed_comments: str
+}
+
+fn AppState.new(default_lib: str) -> AppState {
+    AppState {
+        dark: true,
+        show_sidebar: true,
+        fuzzy_mode: false,
+        lib_path: default_lib.clone(),
+        lib_input: default_lib.clone(),
+        add_input: "",
+        export_input: "",
+        snap: caliblood_gui.library.LibrarySnapshot.empty(),
+        visible: Vec.new<u64>(),
+        selected_idx: Option.None,
+        search_text: "",
+        active_filter: "",
+        expanded_group: TagGroup.Authors,
+        sort_col: SortCol.Id,
+        sort_asc: false,
+        modal: ModalMode.None,
+        status: "Open a Calibre library folder to begin.",
+        status_is_err: false,
+        ed_title: "",
+        ed_authors: "",
+        ed_series: "",
+        ed_series_index: "1",
+        ed_publisher: "",
+        ed_tags: "",
+        ed_lang: "",
+        ed_rating: "0",
+        ed_comments: "",
+    }
+}
+
+fn contains_ci(hay: str, needle: str) -> bool {
+    if needle.is_empty() { return true }
+    let h = std.text.ascii_lower_str(hay)
+    let n = std.text.ascii_lower_str(needle)
+    h.contains(n)
+}
+
+fn row_matches_filter(b: caliblood_gui.library.BookRow, flt: str) -> bool {
+    if flt.is_empty() { return true }
+    if flt.starts_with("author:") {
+        return contains_ci(b.authors, flt[7..flt.len()].clone())
+    }
+    if flt.starts_with("series:") {
+        return contains_ci(b.series, flt[7..flt.len()].clone())
+    }
+    if flt.starts_with("tag:") {
+        return contains_ci(b.tags, flt[4..flt.len()].clone())
+    }
+    if flt.starts_with("format:") {
+        return contains_ci(b.formats, flt[7..flt.len()].clone())
+    }
+    if flt.starts_with("lang:") {
+        return contains_ci(b.language, flt[5..flt.len()].clone())
+    }
+    true
+}
+
+fn cmp_books(a: caliblood_gui.library.BookRow, b: caliblood_gui.library.BookRow, col: SortCol) -> i64 {
+    match col {
+        SortCol.Id => if a.id < b.id { -1 } else if a.id > b.id { 1 } else { 0 },
+        SortCol.Title => {
+            let la = std.text.ascii_lower_str(a.title)
+            let lb = std.text.ascii_lower_str(b.title)
+            if la < lb { -1 } else if la > lb { 1 } else { 0 }
+        },
+        SortCol.Author => {
+            let la = std.text.ascii_lower_str(a.authors)
+            let lb = std.text.ascii_lower_str(b.authors)
+            if la < lb { -1 } else if la > lb { 1 } else { 0 }
+        },
+        SortCol.Series => {
+            let la = std.text.ascii_lower_str(a.series)
+            let lb = std.text.ascii_lower_str(b.series)
+            if la < lb { -1 } else if la > lb { 1 } else { 0 }
+        },
+        SortCol.Rating => if a.rating < b.rating { -1 } else if a.rating > b.rating { 1 } else { 0 },
+        SortCol.Year => {
+            let ya = caliblood_gui.library.year_of(a.pubdate)
+            let yb = caliblood_gui.library.year_of(b.pubdate)
+            if ya < yb { -1 } else if ya > yb { 1 } else { 0 }
+        },
+    }
+}
+
+fn sort_visible(mut s: AppState) {
+    let n = s.visible.len()
+    if n < 2 { return }
+    let i: u64 = 1
+    while i < n {
+        let key_idx = s.visible[i]
+        let j = i
+        while j > 0 {
+            let prev_idx = s.visible[j - 1]
+            let c = cmp_books(s.snap.books[prev_idx], s.snap.books[key_idx], s.sort_col)
+            let out_of_order = if s.sort_asc { c > 0 } else { c < 0 }
+            if !out_of_order { break }
+            s.visible[j] = prev_idx
+            j = j - 1
+        }
+        s.visible[j] = key_idx
+        i = i + 1
+    }
+}
+
+fn recompute_visible(mut s: AppState) needs { std.sys.Fs } {
+    let q = s.search_text.trim().clone()
+    let flt = s.active_filter
+    let vis = Vec.new<u64>()
+
+    if q.is_empty() {
+        let i: u64 = 0
+        while i < s.snap.books.len() {
+            if row_matches_filter(s.snap.books[i], flt) {
+                vis.push(i)
+            }
+            i = i + 1
+        }
+        s.visible = move vis
+        sort_visible(mut s)
+    } else if s.fuzzy_mode {
+        let lines = Vec.with_capacity<str>(s.snap.books.len())
+        let idxs = Vec.with_capacity<u64>(s.snap.books.len())
+        let i: u64 = 0
+        while i < s.snap.books.len() {
+            let b = s.snap.books[i]
+            if row_matches_filter(b, flt) {
+                lines.push("${b.title} ${b.authors} ${b.series} ${b.tags}")
+                idxs.push(i)
+            }
+            i = i + 1
+        }
+        let ranked = caliblood.reader_ext.fuzzy_rank(q, lines.view_of(), 0u64)
+        let k: u64 = 0
+        while k < ranked.len() {
+            vis.push(idxs[ranked[k].index])
+            k = k + 1
+        }
+        s.visible = move vis
+    } else {
+        let matched: Option<Vec<u64>> = try {
+            Option.Some(caliblood_gui.library.matching_ids_for_query(s.lib_path, q)?)
+        } catch {
+            _ => Option.None,
+        }
+        match matched {
+            Option.Some(ids) => {
+                let i: u64 = 0
+                while i < s.snap.books.len() {
+                    let b = s.snap.books[i]
+                    if row_matches_filter(b, flt) {
+                        let found = false
+                        let j: u64 = 0
+                        while j < ids.len() {
+                            if ids[j] == b.id { found = true; break }
+                            j = j + 1
+                        }
+                        if found { vis.push(i) }
+                    }
+                    i = i + 1
+                }
+            },
+            Option.None => {
+                // Fallback substring match if query syntax is incomplete while typing
+                let i: u64 = 0
+                while i < s.snap.books.len() {
+                    let b = s.snap.books[i]
+                    if row_matches_filter(b, flt) &&
+                        (contains_ci(b.title, q) || contains_ci(b.authors, q) || contains_ci(b.tags, q) || contains_ci(b.series, q)) {
+                        vis.push(i)
+                    }
+                    i = i + 1
+                }
+            },
+        }
+        s.visible = move vis
+        sort_visible(mut s)
+    }
+
+    if s.visible.is_empty() {
+        s.selected_idx = Option.None
+    } else {
+        let keep = false
+        if s.selected_idx is Option.Some(cur) {
+            let k: u64 = 0
+            while k < s.visible.len() {
+                if s.visible[k] == cur { keep = true; break }
+                k = k + 1
+            }
+        }
+        if !keep {
+            s.selected_idx = Option.Some(s.visible[0])
+        }
+    }
+}
+
+fn reload_library(mut s: AppState) needs { std.sys.Fs } {
+    if s.lib_path.trim().is_empty() {
+        s.status = "No library path set. Click 'Library' to open a folder containing metadata.db."
+        s.status_is_err = false
+        return
+    }
+    try {
+        s.snap = caliblood_gui.library.load_library(s.lib_path)?
+        recompute_visible(mut s)
+        s.status = "Loaded ${s.snap.books.len()} book(s) from ${s.lib_path}"
+        s.status_is_err = false
+    } catch {
+        caliblood.calibredb.DbError.NotFound { msg } => {
+            s.snap = caliblood_gui.library.LibrarySnapshot.empty()
+            s.visible = Vec.new<u64>()
+            s.selected_idx = Option.None
+            s.status = msg
+            s.status_is_err = true
+        },
+        _ => {
+            s.status = "Failed to read Calibre library at ${s.lib_path}"
+            s.status_is_err = true
+        },
+    }
+}
+
+fn populate_editor(mut s: AppState) {
+    if s.selected_idx is Option.Some(idx) {
+        if idx < s.snap.books.len() {
+            let b = s.snap.books[idx]
+            s.ed_title = b.title.clone()
+            s.ed_authors = b.authors.clone()
+            s.ed_series = b.series.clone()
+            s.ed_series_index = b.series_index.clone()
+            s.ed_publisher = b.publisher.clone()
+            s.ed_tags = b.tags.clone()
+            s.ed_lang = b.language.clone()
+            s.ed_rating = "${b.rating / 2}"
+            s.ed_comments = caliblood_gui.library.plain_comments(b.comments)
+            s.modal = ModalMode.EditMeta
+        }
+    }
+}
+
+fn first_book_file_path(lib_path: str, b: caliblood_gui.library.BookRow) -> Option<str> needs { std.sys.Fs } {
+    let fmts = caliblood_gui.library.format_list(b.formats)
+    if fmts.is_empty() { return Option.None }
+    let book_dir = caliblood.calibredb.join_lib_path(lib_path, b.path)
+    let entries = try {
+        std.sys.Fs.list(book_dir)?
+    } catch {
+        _ => return Option.None,
+    }
+    let i: u64 = 0
+    while i < entries.len() {
+        let low = std.text.ascii_lower_str(entries[i].name)
+        if low.ends_with(".epub") || low.ends_with(".mobi") || low.ends_with(".azw3") ||
+            low.ends_with(".kfx") || low.ends_with(".fb2") || low.ends_with(".cbz") || low.ends_with(".pdf") {
+            return Option.Some(caliblood.calibredb.join_lib_path(book_dir, entries[i].name))
+        }
+        i = i + 1
+    }
+    Option.None
+}
+
+// ---------------------------------------------------------------------------
+// Drawing helpers
+// ---------------------------------------------------------------------------
+
+fn toolbar_btn(mut v: ui.View<Msg>, key: str, label: str, p: Palette, primary: bool, move msg: Msg) {
+    let st = if primary {
+        v.style(ui.Style {
+            bg: .Some(p.accent),
+            hover_bg: .Some(p.accent_hover),
+            pressed_bg: .Some(p.accent_pressed),
+            border_w: 1.0,
+            border: .Some(p.accent_hover),
+            color: .Some(p.accent_text),
+            font: ui.Font { size_pt: 12.0 },
+            radius: 6.0,
+            pad: ui.Insets.xy(12.0, 6.0),
+        })
+    } else {
+        v.style(ui.Style {
+            bg: .Some(p.surface_elev),
+            hover_bg: .Some(p.hover),
+            pressed_bg: .Some(p.row_sel),
+            border_w: 1.0,
+            border: .Some(p.border),
+            hover_border: .Some(p.chip_border),
+            color: .Some(p.text),
+            font: ui.Font { size_pt: 12.0 },
+            radius: 6.0,
+            pad: ui.Insets.xy(10.0, 6.0),
+        })
+    }
+    v.button_styled(key, label, st, move msg)
+}
+
+fn toolbar_btn_opt(mut v: ui.View<Msg>, key: str, label: str, p: Palette, enabled: bool, move msg: Msg) {
+    if enabled {
+        toolbar_btn(mut v, key, label, p, false, move msg)
+    } else {
+        let st = v.style(ui.Style {
+            bg: .Some(p.panel),
+            border_w: 1.0,
+            border: .Some(p.divider),
+            color: .Some(p.dim),
+            font: ui.Font { size_pt: 12.0 },
+            radius: 6.0,
+            pad: ui.Insets.xy(10.0, 6.0),
+        })
+        v.button_styled(key, label, st, Msg.Noop)
+    }
+}
+
+fn v_sep(mut v: ui.View<Msg>, key: str, p: Palette) {
+    let st = v.style(ui.Style { bg: .Some(p.border) })
+    v.spacer_styled(key, ui.Sizing.Fixed { pt: 1.0 }, ui.Sizing.Fixed { pt: 22.0 }, st)
+}
+
+fn draw_facet_group(mut v: ui.View<Msg>, title: str, group: TagGroup, prefix: str, facets: [caliblood_gui.library.Facet], s: AppState, p: Palette) {
+    let expanded = s.expanded_group == group
+    let arrow = if expanded { "▾ " } else { "▸ " }
+    let hdr_st = v.style(ui.Style {
+        bg: .Some(if expanded { p.surface_elev } else { p.panel }),
+        hover_bg: .Some(p.hover),
+        color: .Some(p.text),
+        font: ui.Font { size_pt: 12.0 },
+        radius: 5.0,
+        pad: ui.Insets.xy(9.0, 6.0),
+    })
+    v.button_styled("grp_$prefix", "$arrow$title  (${facets.len()})", hdr_st, Msg.ToggleGroup { group: group })
+
+    if expanded {
+        let limit = if facets.len() < 40 { facets.len() } else { 40 }
+        let i: u64 = 0
+        while i < limit {
+            let f = facets[i]
+            let q = "$prefix:${f.name}"
+            let active = s.active_filter == q
+            let st = v.style(ui.Style {
+                bg: .Some(if active { p.row_sel } else { p.panel }),
+                hover_bg: .Some(if active { p.row_sel } else { p.hover }),
+                border_w: if active { 1.0 } else { 0.0 },
+                border: .Some(p.chip_border),
+                color: .Some(if active { p.text } else { p.muted }),
+                font: ui.Font { size_pt: 11.5 },
+                radius: 5.0,
+                pad: ui.Insets.xy(14.0, 4.0),
+            })
+            v.button_styled("fac_${prefix}_$i", "${f.name}  ·  ${f.count}", st, Msg.FilterSet { query: q })
+            i = i + 1
+        }
+    }
+}
+
+fn sort_header_btn(mut v: ui.View<Msg>, key: str, label: str, col: SortCol, w: ui.Sizing, s: AppState, p: Palette) {
+    let active = s.sort_col == col
+    let mark = if active {
+        if s.sort_asc { " ▲" } else { " ▼" }
+    } else {
+        ""
+    }
+    let st = v.style(ui.Style {
+        bg: .Some(p.toolbar),
+        hover_bg: .Some(p.hover),
+        color: .Some(if active { p.accent } else { p.muted }),
+        font: ui.Font { size_pt: 11.0 },
+        pad: ui.Insets.xy(8.0, 7.0),
+    })
+    v.button_box(key, "$label$mark", w, ui.Sizing.Hug, st, Msg.SortBy { col: col })
+}
+
+fn draw_sidebar(s: AppState, p: Palette, mut v: ui.View<Msg>) {
+    let sidebar_st = v.style(ui.Style { bg: .Some(p.panel), pad: ui.Insets.all(8.0) })
+    let div_st = v.style(ui.Style { bg: .Some(p.divider) })
+    let sec_lbl_st = v.style(ui.Style {
+        color: .Some(p.dim),
+        font: ui.Font { size_pt: 10.5 },
+        pad: ui.Insets.xy(9.0, 2.0),
+    })
+    v.col("sidebar", ui.Box { w: ui.Sizing.Fixed { pt: 228.0 }, h: .Fill, gap: 6.0, style: sidebar_st }) { mut v =>
+        v.text("sb_hdr", "TAG BROWSER", sec_lbl_st)
+        let all_active = s.active_filter.is_empty()
+        let all_st = v.style(ui.Style {
+            bg: .Some(if all_active { p.row_sel } else { p.surface_elev }),
+            hover_bg: .Some(if all_active { p.row_sel } else { p.hover }),
+            border_w: 1.0,
+            border: .Some(if all_active { p.chip_border } else { p.divider }),
+            color: .Some(p.text),
+            font: ui.Font { size_pt: 12.0 },
+            radius: 6.0,
+            pad: ui.Insets.xy(10.0, 7.0),
+        })
+        v.button_styled("all_books", "All Books  (${s.snap.books.len()})", all_st, Msg.FilterAll)
+
+        v.scroll("facet_scroll", ui.Box { w: .Fill, h: .Fill, gap: 3.0 }) { mut v =>
+            draw_facet_group(mut v, "Authors", TagGroup.Authors, "author", s.snap.authors.view_of(), s, p)
+            draw_facet_group(mut v, "Series", TagGroup.Series, "series", s.snap.series.view_of(), s, p)
+            draw_facet_group(mut v, "Tags", TagGroup.Tags, "tag", s.snap.tags.view_of(), s, p)
+            draw_facet_group(mut v, "Formats", TagGroup.Formats, "format", s.snap.formats.view_of(), s, p)
+            draw_facet_group(mut v, "Languages", TagGroup.Languages, "lang", s.snap.languages.view_of(), s, p)
+        }
+    }
+    v.spacer_styled("sb_div", ui.Sizing.Fixed { pt: 1.0 }, ui.Sizing.Fill, div_st)
+}
+
+fn draw_book_table(s: AppState, p: Palette, mut v: ui.View<Msg>) {
+    let table_st = v.style(ui.Style { bg: .Some(p.surface) })
+    let div_st = v.style(ui.Style { bg: .Some(p.divider) })
+    v.col("table_pane", ui.Box { w: .Fill, h: .Fill, style: table_st }) { mut v =>
+        // Column headers
+        let hdr_st = v.style(ui.Style { bg: .Some(p.toolbar) })
+        v.row("tbl_hdr", ui.Box { w: .Fill, h: ui.Sizing.Fixed { pt: 32.0 }, align: .Center, style: hdr_st }) { mut v =>
+            v.spacer("hdr_acc", ui.Sizing.Fixed { pt: 3.0 }, ui.Sizing.Fixed { pt: 1.0 })
+            sort_header_btn(mut v, "hdr_id", "ID", SortCol.Id, ui.Sizing.Fixed { pt: 46.0 }, s, p)
+            sort_header_btn(mut v, "hdr_title", "TITLE", SortCol.Title, ui.Sizing.Fill, s, p)
+            sort_header_btn(mut v, "hdr_author", "AUTHOR(S)", SortCol.Author, ui.Sizing.Fixed { pt: 160.0 }, s, p)
+            sort_header_btn(mut v, "hdr_series", "SERIES", SortCol.Series, ui.Sizing.Fixed { pt: 118.0 }, s, p)
+            sort_header_btn(mut v, "hdr_rating", "RATING", SortCol.Rating, ui.Sizing.Fixed { pt: 76.0 }, s, p)
+            sort_header_btn(mut v, "hdr_yr", "YEAR", SortCol.Year, ui.Sizing.Fixed { pt: 56.0 }, s, p)
+            let fmt_hdr_st = v.style(ui.Style {
+                color: .Some(p.muted),
+                font: ui.Font { size_pt: 11.0 },
+                pad: ui.Insets.xy(8.0, 7.0),
+            })
+            v.text_box("hdr_fmt", "FORMATS", ui.Sizing.Fixed { pt: 88.0 }, ui.Sizing.Hug, fmt_hdr_st)
+        }
+        v.spacer_styled("hdr_line", ui.Sizing.Fill, ui.Sizing.Fixed { pt: 1.0 }, div_st)
+
+        if s.visible.is_empty() {
+            let card_st = v.style(ui.Style {
+                bg: .Some(p.surface_elev),
+                border_w: 1.0,
+                border: .Some(p.border),
+                radius: 10.0,
+                pad: ui.Insets.all(28.0),
+            })
+            let h_st = v.style(ui.Style { color: .Some(p.text), font: ui.Font { size_pt: 15.0, align: .Center } })
+            let m_st = v.style(ui.Style { color: .Some(p.muted), font: ui.Font { size_pt: 12.0, align: .Center } })
+            v.col("empty_wrap", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, pad: ui.Insets.all(24.0) }) { mut v =>
+                v.col("empty_card", ui.Box { w: ui.Sizing.Fixed { pt: 380.0 }, align: .Center, gap: 10.0, style: card_st }) { mut v =>
+                    if s.snap.books.is_empty() {
+                        v.text("e_title", "No Calibre library loaded", h_st)
+                        v.text("e_sub", "Open a folder containing metadata.db to browse, search, and edit your ebooks.", m_st)
+                        v.spacer("e_sp", ui.Sizing.Fixed { pt: 1.0 }, ui.Sizing.Fixed { pt: 4.0 })
+                        toolbar_btn(mut v, "e_open", "Open Library", p, true, Msg.OpenLibModal)
+                    } else {
+                        v.text("e_title", "No matching books", h_st)
+                        v.text("e_sub", "Try clearing your search query or switching to Fuzzy mode.", m_st)
+                        v.spacer("e_sp", ui.Sizing.Fixed { pt: 1.0 }, ui.Sizing.Fixed { pt: 4.0 })
+                        toolbar_btn(mut v, "e_clr", "Clear Filters", p, true, Msg.SearchClear)
+                    }
+                }
+            }
+        } else {
+            v.scroll("book_scroll", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                let txt_st = v.style(ui.Style { color: .Some(p.text), font: ui.Font { size_pt: 12.0 }, pad: ui.Insets.xy(8.0, 5.0) })
+                let muted_st = v.style(ui.Style { color: .Some(p.muted), font: ui.Font { size_pt: 11.5 }, pad: ui.Insets.xy(8.0, 5.0) })
+                let num_st = v.style(ui.Style { color: .Some(p.dim), font: ui.Font { size_pt: 11.0, tabular_digits: true }, pad: ui.Insets.xy(8.0, 5.0) })
+                let star_st = v.style(ui.Style { color: .Some(p.star), font: ui.Font { size_pt: 11.5 }, pad: ui.Insets.xy(8.0, 5.0) })
+                let acc_bar_st = v.style(ui.Style { bg: .Some(p.accent) })
+
+                let r: u64 = 0
+                while r < s.visible.len() {
+                    let b_idx = s.visible[r]
+                    let b = s.snap.books[b_idx]
+                    let is_sel = match s.selected_idx {
+                        Option.Some(sel) => sel == b_idx,
+                        Option.None => false,
+                    }
+                    let row_bg = if is_sel {
+                        p.row_sel
+                    } else if (r % 2) == 1 {
+                        p.row_alt
+                    } else {
+                        p.surface
+                    }
+                    let row_st = v.style(ui.Style {
+                        bg: .Some(row_bg),
+                        hover_bg: .Some(if is_sel { p.row_sel } else { p.hover }),
+                    })
+                    v.row_ix(r, ui.Box { w: .Fill, h: ui.Sizing.Fixed { pt: 30.0 }, align: .Center, style: row_st }) { mut v =>
+                        v.on_click(Msg.SelectBook { idx: b_idx })
+                        if is_sel {
+                            v.spacer_styled("sel_bar", ui.Sizing.Fixed { pt: 3.0 }, ui.Sizing.Fixed { pt: 30.0 }, acc_bar_st)
+                        } else {
+                            v.spacer("sel_bar", ui.Sizing.Fixed { pt: 3.0 }, ui.Sizing.Fixed { pt: 1.0 })
+                        }
+                        v.text_box("id", "${b.id}", ui.Sizing.Fixed { pt: 46.0 }, ui.Sizing.Hug, num_st)
+                        v.text_box("title", b.title, ui.Sizing.Fill, ui.Sizing.Hug, txt_st)
+                        v.text_box("author", b.authors, ui.Sizing.Fixed { pt: 160.0 }, ui.Sizing.Hug, muted_st)
+                        let ser_disp = if b.series.is_empty() { "" } else { "${b.series} [${b.series_index}]" }
+                        v.text_box("series", ser_disp, ui.Sizing.Fixed { pt: 118.0 }, ui.Sizing.Hug, muted_st)
+                        v.text_box("rating", caliblood_gui.library.stars_text(b.rating), ui.Sizing.Fixed { pt: 76.0 }, ui.Sizing.Hug, star_st)
+                        v.text_box("year", caliblood_gui.library.year_of(b.pubdate), ui.Sizing.Fixed { pt: 56.0 }, ui.Sizing.Hug, num_st)
+                        v.text_box("fmts", b.formats, ui.Sizing.Fixed { pt: 88.0 }, ui.Sizing.Hug, num_st)
+                    }
+                    r = r + 1
+                }
+            }
+        }
+    }
+}
+
+fn detail_row(mut v: ui.View<Msg>, key: str, label: str, value: str, lbl_st: ui.StyleId, val_st: ui.StyleId) {
+    if value.is_empty() { return }
+    v.row(key, ui.Box { w: .Fill, gap: 6.0 }) { mut v =>
+        v.text_box("k", label, ui.Sizing.Fixed { pt: 74.0 }, ui.Sizing.Hug, lbl_st)
+        v.text_box("v", value, ui.Sizing.Fill, ui.Sizing.Hug, val_st)
+    }
+}
+
+fn draw_details(s: AppState, p: Palette, mut v: ui.View<Msg>) {
+    let div_st = v.style(ui.Style { bg: .Some(p.divider) })
+    let pane_st = v.style(ui.Style { bg: .Some(p.panel), pad: ui.Insets.all(14.0) })
+    v.spacer_styled("det_div", ui.Sizing.Fixed { pt: 1.0 }, ui.Sizing.Fill, div_st)
+    v.col("details_pane", ui.Box { w: ui.Sizing.Fixed { pt: 304.0 }, h: .Fill, gap: 12.0, style: pane_st }) { mut v =>
+        let sec_lbl_st = v.style(ui.Style { color: .Some(p.dim), font: ui.Font { size_pt: 10.5 } })
+        let title_st = v.style(ui.Style { color: .Some(p.text), font: ui.Font { size_pt: 12.0 } })
+        let muted_st = v.style(ui.Style { color: .Some(p.muted), font: ui.Font { size_pt: 11.5 } })
+        let desc_st = v.style(ui.Style { color: .Some(p.text), font: ui.Font { size_pt: 11.5, line_height: 17.0 } })
+        let star_st = v.style(ui.Style { color: .Some(p.star), font: ui.Font { size_pt: 13.0 } })
+
+        v.text("det_hdr", "BOOK DETAILS", sec_lbl_st)
+
+        match s.selected_idx {
+            Option.None => {
+                let empty_st = v.style(ui.Style {
+                    bg: .Some(p.surface_elev),
+                    border_w: 1.0,
+                    border: .Some(p.divider),
+                    radius: 8.0,
+                    pad: ui.Insets.all(16.0),
+                })
+                v.col("det_empty", ui.Box { w: .Fill, style: empty_st }) { mut v =>
+                    v.text("no_sel", "Select a book from the table to view its cover card, formats, metadata, and summary.", muted_st)
+                }
+            },
+            Option.Some(idx) => {
+                if idx >= s.snap.books.len() {
+                    v.text("no_sel", "No book selected.", muted_st)
+                } else {
+                    let b = s.snap.books[idx]
+                    // Hardcover-style Cover Card with crimson spine
+                    let spine_st = v.style(ui.Style { bg: .Some(p.spine), radius: 2.0 })
+                    let cover_st = v.style(ui.Style {
+                        bg: .Some(p.badge_bg),
+                        border_w: 1.0,
+                        border: .Some(p.chip_border),
+                        radius: 8.0,
+                    })
+                    let cov_title_st = v.style(ui.Style {
+                        color: .Some(p.text),
+                        font: ui.Font { size_pt: 14.5, align: .Center, line_height: 19.0 },
+                    })
+                    let cov_auth_st = v.style(ui.Style {
+                        color: .Some(p.badge_text),
+                        font: ui.Font { size_pt: 11.5, align: .Center },
+                    })
+                    v.row("cover_card", ui.Box { w: .Fill, h: ui.Sizing.Fixed { pt: 164.0 }, style: cover_st }) { mut v =>
+                        v.spacer_styled("spine", ui.Sizing.Fixed { pt: 12.0 }, ui.Sizing.Fixed { pt: 162.0 }, spine_st)
+                        v.col("cover_face", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, gap: 6.0, pad: ui.Insets.all(14.0) }) { mut v =>
+                            v.text("cov_title", b.title, cov_title_st)
+                            if !b.authors.is_empty() {
+                                v.text("cov_auth", b.authors, cov_auth_st)
+                            }
+                            if !b.series.is_empty() {
+                                v.text("cov_ser", "${b.series} #${b.series_index}", muted_st)
+                            }
+                            if b.rating > 0 {
+                                v.text("cov_star", caliblood_gui.library.stars_text(b.rating), star_st)
+                            }
+                        }
+                    }
+
+                    // Format capsule pills
+                    let fmts = caliblood_gui.library.format_list(b.formats)
+                    if !fmts.is_empty() {
+                        v.row("fmt_pills", ui.Box { w: .Fill, gap: 5.0 }) { mut v =>
+                            let pill_st = v.style(ui.Style {
+                                bg: .Some(p.chip_bg),
+                                border_w: 1.0,
+                                border: .Some(p.chip_border),
+                                color: .Some(p.badge_text),
+                                font: ui.Font { size_pt: 10.5 },
+                                corners: ui.CornerShape.Capsule,
+                                pad: ui.Insets.xy(9.0, 3.0),
+                            })
+                            let fi: u64 = 0
+                            while fi < fmts.len() {
+                                v.text("fmt_$fi", fmts[fi], pill_st)
+                                fi = fi + 1
+                            }
+                        }
+                    }
+
+                    // Quick actions
+                    v.row("det_actions", ui.Box { w: .Fill, gap: 6.0 }) { mut v =>
+                        toolbar_btn(mut v, "det_read", "Inspect", p, true, Msg.OpenReader)
+                        toolbar_btn(mut v, "det_edit", "Edit", p, false, Msg.EditMetaOpen)
+                        toolbar_btn(mut v, "det_exp", "Export", p, false, Msg.ExportOpen)
+                    }
+
+                    // Metadata & summary scroll
+                    v.scroll("det_scroll", ui.Box { w: .Fill, h: .Fill, gap: 8.0 }) { mut v =>
+                        let meta_card_st = v.style(ui.Style {
+                            bg: .Some(p.surface_elev),
+                            border_w: 1.0,
+                            border: .Some(p.divider),
+                            radius: 7.0,
+                            pad: ui.Insets.all(10.0),
+                        })
+                        v.col("meta_card", ui.Box { w: .Fill, gap: 5.0, style: meta_card_st }) { mut v =>
+                            detail_row(mut v, "d_id", "ID", "${b.id}", muted_st, title_st)
+                            detail_row(mut v, "d_ser", "Series", if b.series.is_empty() { "" } else { "${b.series} #${b.series_index}" }, muted_st, title_st)
+                            detail_row(mut v, "d_pub", "Publisher", b.publisher, muted_st, title_st)
+                            detail_row(mut v, "d_yr", "Published", caliblood_gui.library.year_of(b.pubdate), muted_st, title_st)
+                            detail_row(mut v, "d_lang", "Language", b.language, muted_st, title_st)
+                            detail_row(mut v, "d_isbn", "ISBN", b.isbn, muted_st, title_st)
+                            detail_row(mut v, "d_tags", "Tags", b.tags, muted_st, title_st)
+                            detail_row(mut v, "d_path", "Path", b.path, muted_st, muted_st)
+                        }
+
+                        let desc = caliblood_gui.library.plain_comments(b.comments)
+                        if !desc.is_empty() {
+                            v.col("desc_card", ui.Box { w: .Fill, gap: 5.0, style: meta_card_st }) { mut v =>
+                                v.text("desc_hdr", "SUMMARY", sec_lbl_st)
+                                v.text("desc_body", desc, desc_st)
+                            }
+                        }
+                    }
+                }
+            },
+        }
+    }
+}
+
+fn draw_modal(s: AppState, p: Palette, mut v: ui.View<Msg>) {
+    match s.modal {
+        ModalMode.None => {},
+        ModalMode.OpenLib => {
+            let panel_st = v.style(ui.Style { bg: .Some(p.surface_elev), border_w: 1.0, border: .Some(p.chip_border), pad: ui.Insets.all(14.0), radius: 8.0 })
+            let title_st = v.style(ui.Style { color: .Some(p.text), font: ui.Font { size_pt: 12.5 } })
+            let field_st = v.style(ui.Style { bg: .Some(p.surface), border_w: 1.0, border: .Some(p.border), color: .Some(p.text), radius: 5.0, pad: ui.Insets.xy(10.0, 5.0) })
+            v.col("modal_lib_wrap", ui.Box { w: .Fill, pad: ui.Insets.xy(10.0, 6.0) }) { mut v =>
+                v.col("modal_lib", ui.Box { w: .Fill, gap: 8.0, style: panel_st }) { mut v =>
+                    v.text("ml_hdr", "Open Calibre Library Folder (containing metadata.db)", title_st)
+                    v.row("ml_row", ui.Box { w: .Fill, gap: 8.0, align: .Center }) { mut v =>
+                        v.field("ml_input", "Library path", s.lib_input, ui.FieldSpec { style: field_st }, |move val| Msg.LibInputChanged { value: val })
+                        toolbar_btn(mut v, "ml_open", "Open", p, true, Msg.OpenLibSubmit)
+                        toolbar_btn(mut v, "ml_cancel", "Cancel", p, false, Msg.CloseModal)
+                    }
+                }
+            }
+        },
+        ModalMode.AddBook => {
+            let panel_st = v.style(ui.Style { bg: .Some(p.surface_elev), border_w: 1.0, border: .Some(p.chip_border), pad: ui.Insets.all(14.0), radius: 8.0 })
+            let title_st = v.style(ui.Style { color: .Some(p.text), font: ui.Font { size_pt: 12.5 } })
+            let field_st = v.style(ui.Style { bg: .Some(p.surface), border_w: 1.0, border: .Some(p.border), color: .Some(p.text), radius: 5.0, pad: ui.Insets.xy(10.0, 5.0) })
+            v.col("modal_add_wrap", ui.Box { w: .Fill, pad: ui.Insets.xy(10.0, 6.0) }) { mut v =>
+                v.col("modal_add", ui.Box { w: .Fill, gap: 8.0, style: panel_st }) { mut v =>
+                    v.text("ma_hdr", "Add Ebook File Path (.epub, .mobi, .azw3, .kfx, .fb2, .cbz, .pdf, .txt)", title_st)
+                    v.row("ma_row", ui.Box { w: .Fill, gap: 8.0, align: .Center }) { mut v =>
+                        v.field("ma_input", "Full path to ebook file", s.add_input, ui.FieldSpec { style: field_st }, |move val| Msg.AddBookInputChanged { value: val })
+                        toolbar_btn(mut v, "ma_add", "Add", p, true, Msg.AddBookSubmit)
+                        toolbar_btn(mut v, "ma_cancel", "Cancel", p, false, Msg.CloseModal)
+                    }
+                }
+            }
+        },
+        ModalMode.ExportBook => {
+            let panel_st = v.style(ui.Style { bg: .Some(p.surface_elev), border_w: 1.0, border: .Some(p.chip_border), pad: ui.Insets.all(14.0), radius: 8.0 })
+            let title_st = v.style(ui.Style { color: .Some(p.text), font: ui.Font { size_pt: 12.5 } })
+            let field_st = v.style(ui.Style { bg: .Some(p.surface), border_w: 1.0, border: .Some(p.border), color: .Some(p.text), radius: 5.0, pad: ui.Insets.xy(10.0, 5.0) })
+            v.col("modal_exp_wrap", ui.Box { w: .Fill, pad: ui.Insets.xy(10.0, 6.0) }) { mut v =>
+                v.col("modal_exp", ui.Box { w: .Fill, gap: 8.0, style: panel_st }) { mut v =>
+                    v.text("me_hdr", "Export Selected Book to Folder", title_st)
+                    v.row("me_row", ui.Box { w: .Fill, gap: 8.0, align: .Center }) { mut v =>
+                        v.field("me_input", "Destination folder path", s.export_input, ui.FieldSpec { style: field_st }, |move val| Msg.ExportInputChanged { value: val })
+                        toolbar_btn(mut v, "me_go", "Export", p, true, Msg.ExportSubmit)
+                        toolbar_btn(mut v, "me_cancel", "Cancel", p, false, Msg.CloseModal)
+                    }
+                }
+            }
+        },
+        ModalMode.ConfirmRemove => {
+            let panel_st = v.style(ui.Style { bg: .Some(p.surface_elev), border_w: 1.0, border: .Some(p.danger), pad: ui.Insets.all(12.0), radius: 8.0 })
+            let title_st = v.style(ui.Style { color: .Some(p.danger), font: ui.Font { size_pt: 12.5 } })
+            let bt = match s.selected_idx {
+                Option.Some(idx) => if idx < s.snap.books.len() { s.snap.books[idx].title } else { "" },
+                Option.None => "",
+            }
+            v.col("modal_rm_wrap", ui.Box { w: .Fill, pad: ui.Insets.xy(10.0, 6.0) }) { mut v =>
+                v.row("modal_rm", ui.Box { w: .Fill, gap: 10.0, align: .Center, style: panel_st }) { mut v =>
+                    v.text_box("rm_msg", "Remove \"$bt\" from library metadata.db?", ui.Sizing.Fill, ui.Sizing.Hug, title_st)
+                    let dng_st = v.style(ui.Style { bg: .Some(p.danger), hover_bg: .Some(p.accent_hover), color: .Some(p.accent_text), radius: 6.0, pad: ui.Insets.xy(12.0, 6.0) })
+                    v.button_styled("rm_yes", "Remove", dng_st, Msg.RemoveConfirm)
+                    toolbar_btn(mut v, "rm_no", "Cancel", p, false, Msg.RemoveCancel)
+                }
+            }
+        },
+        ModalMode.EditMeta => {
+            let panel_st = v.style(ui.Style { bg: .Some(p.surface_elev), border_w: 1.0, border: .Some(p.chip_border), pad: ui.Insets.all(14.0), radius: 8.0 })
+            let title_st = v.style(ui.Style { color: .Some(p.text), font: ui.Font { size_pt: 13.0 } })
+            let lbl_st = v.style(ui.Style { color: .Some(p.muted), font: ui.Font { size_pt: 11.5 } })
+            let field_st = v.style(ui.Style { bg: .Some(p.surface), border_w: 1.0, border: .Some(p.border), color: .Some(p.text), radius: 5.0, pad: ui.Insets.xy(8.0, 5.0) })
+            v.col("modal_edit_wrap", ui.Box { w: .Fill, pad: ui.Insets.xy(10.0, 6.0) }) { mut v =>
+                v.col("modal_edit", ui.Box { w: .Fill, gap: 7.0, style: panel_st }) { mut v =>
+                    v.text("ed_hdr", "Edit Metadata", title_st)
+                    v.row("ed_r1", ui.Box { w: .Fill, gap: 8.0, align: .Center }) { mut v =>
+                        v.text_box("l1", "Title", ui.Sizing.Fixed { pt: 64.0 }, ui.Sizing.Hug, lbl_st)
+                        v.field("f_title", "Title", s.ed_title, ui.FieldSpec { style: field_st }, |move val| Msg.EditTitle { value: val })
+                        v.text_box("l2", "Authors", ui.Sizing.Fixed { pt: 64.0 }, ui.Sizing.Hug, lbl_st)
+                        v.field("f_auth", "Authors", s.ed_authors, ui.FieldSpec { style: field_st }, |move val| Msg.EditAuthors { value: val })
+                    }
+                    v.row("ed_r2", ui.Box { w: .Fill, gap: 8.0, align: .Center }) { mut v =>
+                        v.text_box("l3", "Series", ui.Sizing.Fixed { pt: 64.0 }, ui.Sizing.Hug, lbl_st)
+                        v.field("f_ser", "Series", s.ed_series, ui.FieldSpec { style: field_st }, |move val| Msg.EditSeries { value: val })
+                        v.text_box("l4", "Index", ui.Sizing.Fixed { pt: 46.0 }, ui.Sizing.Hug, lbl_st)
+                        v.field("f_sidx", "Series index", s.ed_series_index, ui.FieldSpec { w: ui.Sizing.Fixed { pt: 70.0 }, style: field_st }, |move val| Msg.EditSeriesIndex { value: val })
+                        v.text_box("l5", "Publisher", ui.Sizing.Fixed { pt: 68.0 }, ui.Sizing.Hug, lbl_st)
+                        v.field("f_pub", "Publisher", s.ed_publisher, ui.FieldSpec { style: field_st }, |move val| Msg.EditPublisher { value: val })
+                    }
+                    v.row("ed_r3", ui.Box { w: .Fill, gap: 8.0, align: .Center }) { mut v =>
+                        v.text_box("l6", "Tags", ui.Sizing.Fixed { pt: 64.0 }, ui.Sizing.Hug, lbl_st)
+                        v.field("f_tags", "Tags", s.ed_tags, ui.FieldSpec { style: field_st }, |move val| Msg.EditTags { value: val })
+                        v.text_box("l7", "Lang", ui.Sizing.Fixed { pt: 46.0 }, ui.Sizing.Hug, lbl_st)
+                        v.field("f_lang", "Language", s.ed_lang, ui.FieldSpec { w: ui.Sizing.Fixed { pt: 70.0 }, style: field_st }, |move val| Msg.EditLang { value: val })
+                        v.text_box("l8", "Rating", ui.Sizing.Fixed { pt: 52.0 }, ui.Sizing.Hug, lbl_st)
+                        v.field("f_rat", "Rating 0-5", s.ed_rating, ui.FieldSpec { w: ui.Sizing.Fixed { pt: 60.0 }, style: field_st }, |move val| Msg.EditRating { value: val })
+                    }
+                    v.row("ed_r4", ui.Box { w: .Fill, gap: 8.0, align: .Center }) { mut v =>
+                        v.text_box("l9", "Summary", ui.Sizing.Fixed { pt: 64.0 }, ui.Sizing.Hug, lbl_st)
+                        v.field("f_comm", "Comments", s.ed_comments, ui.FieldSpec { style: field_st }, |move val| Msg.EditComments { value: val })
+                        toolbar_btn(mut v, "ed_save", "Save", p, true, Msg.EditMetaSave)
+                        toolbar_btn(mut v, "ed_cancel", "Cancel", p, false, Msg.EditMetaCancel)
+                    }
+                }
+            }
+        },
+    }
+}
+
+fn draw(s: AppState, mut v: ui.View<Msg>) {
+    let p = if s.dark { palette_dark() } else { palette_light() }
+    let has_sel = s.selected_idx.is_some()
+    let root_st = v.style(ui.Style { bg: .Some(p.bg) })
+    let bar_st = v.style(ui.Style { bg: .Some(p.toolbar), pad: ui.Insets.xy(12.0, 8.0) })
+    let sbar_st = v.style(ui.Style { bg: .Some(p.panel), pad: ui.Insets.xy(12.0, 7.0) })
+    let status_st = v.style(ui.Style { bg: .Some(p.toolbar), pad: ui.Insets.xy(12.0, 6.0) })
+    let acc_line_st = v.style(ui.Style { bg: .Some(p.accent) })
+    let div_st = v.style(ui.Style { bg: .Some(p.divider) })
+    let muted_st = v.style(ui.Style { color: .Some(p.muted), font: ui.Font { size_pt: 11.5 } })
+    let count_st = v.style(ui.Style {
+        bg: .Some(p.surface_elev),
+        border_w: 1.0,
+        border: .Some(p.border),
+        color: .Some(p.muted),
+        font: ui.Font { size_pt: 11.0, tabular_digits: true },
+        corners: ui.CornerShape.Capsule,
+        pad: ui.Insets.xy(10.0, 4.0),
+    })
+    let brand_st = v.style(ui.Style {
+        bg: .Some(p.badge_bg),
+        border_w: 1.0,
+        border: .Some(p.chip_border),
+        color: .Some(p.badge_text),
+        font: ui.Font { size_pt: 13.0 },
+        radius: 6.0,
+        pad: ui.Insets.xy(11.0, 5.0),
+    })
+    let search_st = v.style(ui.Style {
+        bg: .Some(p.surface),
+        border_w: 1.0,
+        border: .Some(p.border),
+        hover_border: .Some(p.chip_border),
+        color: .Some(p.text),
+        font: ui.Font { size_pt: 12.0 },
+        radius: 6.0,
+        pad: ui.Insets.xy(10.0, 5.0),
+    })
+
+    v.col("root", ui.Box { w: .Fill, h: .Fill, style: root_st }) { mut v =>
+        v.key(ui.KeyIn.Down, ui.Mods {}, Msg.SelectNext)
+        v.key(ui.KeyIn.Up, ui.Mods {}, Msg.SelectPrev)
+
+        // 1. Top Calibre-style Toolbar with Blood crimson accent stripe
+        v.row("toolbar", ui.Box { w: .Fill, h: ui.Sizing.Fixed { pt: 52.0 }, gap: 7.0, align: .Center, style: bar_st }) { mut v =>
+            v.text("brand", "caliblood", brand_st)
+            v_sep(mut v, "sep0", p)
+            toolbar_btn(mut v, "tb_add", "+ Add Book", p, true, Msg.AddBookOpen)
+            toolbar_btn_opt(mut v, "tb_edit", "Edit Metadata", p, has_sel, Msg.EditMetaOpen)
+            toolbar_btn_opt(mut v, "tb_read", "Inspect", p, has_sel, Msg.OpenReader)
+            v_sep(mut v, "sep1", p)
+            toolbar_btn_opt(mut v, "tb_rm", "Remove", p, has_sel, Msg.RemoveOpen)
+            toolbar_btn(mut v, "tb_bak", "Backup DB", p, false, Msg.BackupDb)
+            toolbar_btn(mut v, "tb_ref", "Refresh", p, false, Msg.Refresh)
+            v.spacer("sp_mid", ui.Sizing.Fill, ui.Sizing.Fixed { pt: 1.0 })
+            toolbar_btn(mut v, "tb_lib", "Library", p, false, Msg.OpenLibModal)
+            toolbar_btn(mut v, "tb_sb", if s.show_sidebar { "Hide Tags" } else { "Show Tags" }, p, false, Msg.ToggleSidebar)
+            toolbar_btn(mut v, "tb_thm", if s.dark { "Light" } else { "Dark" }, p, false, Msg.ToggleTheme)
+        }
+        v.spacer_styled("tb_accent", ui.Sizing.Fill, ui.Sizing.Fixed { pt: 2.0 }, acc_line_st)
+
+        // 2. Search Bar with active filter chip
+        v.row("searchbar", ui.Box { w: .Fill, h: ui.Sizing.Fixed { pt: 46.0 }, gap: 7.0, align: .Center, style: sbar_st }) { mut v =>
+            let mode_lbl = if s.fuzzy_mode { "Fuzzy" } else { "Query" }
+            let mode_st = v.style(ui.Style {
+                bg: .Some(if s.fuzzy_mode { p.chip_bg } else { p.surface_elev }),
+                hover_bg: .Some(p.hover),
+                border_w: 1.0,
+                border: .Some(if s.fuzzy_mode { p.chip_border } else { p.border }),
+                color: .Some(if s.fuzzy_mode { p.badge_text } else { p.text }),
+                font: ui.Font { size_pt: 11.5 },
+                radius: 6.0,
+                pad: ui.Insets.xy(10.0, 5.0),
+            })
+            v.button_styled("sb_mode", "Mode: $mode_lbl", mode_st, Msg.ToggleFuzzy)
+            v.field("sb_input", "Search title:, author:, tags:, rating:>3", s.search_text, ui.FieldSpec { style: search_st }, |move val| Msg.SearchChanged { value: val })
+            if !s.active_filter.is_empty() {
+                let chip_st = v.style(ui.Style {
+                    bg: .Some(p.chip_bg),
+                    hover_bg: .Some(p.row_sel),
+                    border_w: 1.0,
+                    border: .Some(p.chip_border),
+                    color: .Some(p.badge_text),
+                    font: ui.Font { size_pt: 11.0 },
+                    corners: ui.CornerShape.Capsule,
+                    pad: ui.Insets.xy(10.0, 4.0),
+                })
+                v.button_styled("sb_chip", "${s.active_filter} ×", chip_st, Msg.FilterAll)
+            }
+            if !s.search_text.is_empty() || !s.active_filter.is_empty() {
+                toolbar_btn(mut v, "sb_clr", "Clear", p, false, Msg.SearchClear)
+            }
+            v.text("sb_count", "${s.visible.len()} / ${s.snap.books.len()}", count_st)
+        }
+        v.spacer_styled("sb_line", ui.Sizing.Fill, ui.Sizing.Fixed { pt: 1.0 }, div_st)
+
+        // Inline modal strip (Open Library / Add Book / Export / Edit Metadata / Confirm Remove)
+        draw_modal(s, p, mut v)
+
+        // 3. Main 3-Pane Body (Tag Browser | Book Table | Book Details)
+        v.row("body", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            if s.show_sidebar {
+                draw_sidebar(s, p, mut v)
+            }
+            draw_book_table(s, p, mut v)
+            draw_details(s, p, mut v)
+        }
+
+        // 4. Status Bar
+        v.spacer_styled("st_line", ui.Sizing.Fill, ui.Sizing.Fixed { pt: 1.0 }, div_st)
+        let dot_color = if s.status_is_err { p.danger } else if !s.snap.books.is_empty() { p.ok } else { p.dim }
+        let dot_st = v.style(ui.Style { color: .Some(dot_color), font: ui.Font { size_pt: 10.0 } })
+        let st_color = if s.status_is_err { p.danger } else { p.muted }
+        let status_txt_st = v.style(ui.Style { color: .Some(st_color), font: ui.Font { size_pt: 11.5 } })
+        v.row("statusbar", ui.Box { w: .Fill, h: ui.Sizing.Fixed { pt: 28.0 }, gap: 8.0, align: .Center, style: status_st }) { mut v =>
+            v.text("st_dot", "●", dot_st)
+            v.text_box("st_msg", s.status, ui.Sizing.Fill, ui.Sizing.Hug, status_txt_st)
+            v.text("st_ver", "caliblood-gui v0.8.0", muted_st)
+        }
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Stdio } {
+    provide {
+        ui.WindowHost,
+    } {
+        let default_lib = caliblood.calibredb.default_library_path()
+        let initial = AppState.new(default_lib)
+        reload_library(mut initial)
+
+        ui.app.run(
+            "caliblood — Library Manager",
+            1280.0,
+            800.0,
+            move initial,
+            draw,
+            |mut s: AppState, move msg: Msg, mut _cmds: ui.Cmds<Msg>| {
+                match move msg {
+                    Msg.Noop => {},
+                    Msg.ToggleTheme => { s.dark = !s.dark },
+                    Msg.ToggleSidebar => { s.show_sidebar = !s.show_sidebar },
+                    Msg.ToggleFuzzy => {
+                        s.fuzzy_mode = !s.fuzzy_mode
+                        recompute_visible(mut s)
+                    },
+                    Msg.Refresh => { reload_library(mut s) },
+                    Msg.BackupDb => {
+                        try {
+                            let dest = caliblood.calibredb.backup_database(s.lib_path)?
+                            s.status = "Backup saved to $dest"
+                            s.status_is_err = false
+                        } catch {
+                            _ => {
+                                s.status = "Backup failed."
+                                s.status_is_err = true
+                            },
+                        }
+                    },
+                    Msg.OpenLibModal => {
+                        s.lib_input = s.lib_path.clone()
+                        s.modal = ModalMode.OpenLib
+                    },
+                    Msg.LibInputChanged { value } => { s.lib_input = value },
+                    Msg.OpenLibSubmit => {
+                        s.lib_path = s.lib_input.trim().clone()
+                        s.modal = ModalMode.None
+                        reload_library(mut s)
+                    },
+                    Msg.AddBookOpen => {
+                        s.modal = ModalMode.AddBook
+                    },
+                    Msg.AddBookInputChanged { value } => { s.add_input = value },
+                    Msg.AddBookSubmit => {
+                        let fpath = s.add_input.trim().clone()
+                        if !fpath.is_empty() {
+                            try {
+                                caliblood.calibredb.cmd_add(s.lib_path, fpath, Option.None, Option.None)?
+                                s.add_input = ""
+                                s.modal = ModalMode.None
+                                reload_library(mut s)
+                                s.status = "Added $fpath to library."
+                                s.status_is_err = false
+                            } catch {
+                                _ => {
+                                    s.status = "Failed to add $fpath"
+                                    s.status_is_err = true
+                                },
+                            }
+                        }
+                    },
+                    Msg.OpenReader => {
+                        if s.selected_idx is Option.Some(idx) {
+                            if idx < s.snap.books.len() {
+                                let b = s.snap.books[idx]
+                                match first_book_file_path(s.lib_path, b) {
+                                    Option.Some(fpath) => {
+                                        s.status = "Book file: $fpath"
+                                        s.status_is_err = false
+                                    },
+                                    Option.None => {
+                                        s.status = "No ebook file found on disk for \"${b.title}\"."
+                                        s.status_is_err = true
+                                    },
+                                }
+                            }
+                        }
+                    },
+                    Msg.ExportOpen => {
+                        if s.selected_idx.is_some() { s.modal = ModalMode.ExportBook }
+                    },
+                    Msg.ExportInputChanged { value } => { s.export_input = value },
+                    Msg.ExportSubmit => {
+                        if s.selected_idx is Option.Some(idx) {
+                            if idx < s.snap.books.len() {
+                                let b = s.snap.books[idx]
+                                let dst = s.export_input.trim().clone()
+                                if !dst.is_empty() {
+                                    try {
+                                        caliblood.calibredb.cmd_export(s.lib_path, b.id, dst)?
+                                        s.modal = ModalMode.None
+                                        s.status = "Exported \"${b.title}\" to $dst"
+                                        s.status_is_err = false
+                                    } catch {
+                                        _ => {
+                                            s.status = "Export failed to $dst"
+                                            s.status_is_err = true
+                                        },
+                                    }
+                                }
+                            }
+                        }
+                    },
+                    Msg.EditMetaOpen => { populate_editor(mut s) },
+                    Msg.EditMetaCancel => { s.modal = ModalMode.None },
+                    Msg.EditTitle { value } => { s.ed_title = value },
+                    Msg.EditAuthors { value } => { s.ed_authors = value },
+                    Msg.EditSeries { value } => { s.ed_series = value },
+                    Msg.EditSeriesIndex { value } => { s.ed_series_index = value },
+                    Msg.EditPublisher { value } => { s.ed_publisher = value },
+                    Msg.EditTags { value } => { s.ed_tags = value },
+                    Msg.EditLang { value } => { s.ed_lang = value },
+                    Msg.EditRating { value } => { s.ed_rating = value },
+                    Msg.EditComments { value } => { s.ed_comments = value },
+                    Msg.EditMetaSave => {
+                        if s.selected_idx is Option.Some(idx) {
+                            if idx < s.snap.books.len() {
+                                let b = s.snap.books[idx]
+                                let upd = caliblood.calibredb.MetaUpdate.empty()
+                                upd.title = Option.Some(s.ed_title.clone())
+                                let auths = Vec.new<str>()
+                                let ap = s.ed_authors.split(",")
+                                let ai: u64 = 0
+                                while ai < ap.len() {
+                                    let t = ap[ai].trim()
+                                    if !t.is_empty() { auths.push(t.clone()) }
+                                    ai = ai + 1
+                                }
+                                upd.authors = Option.Some(move auths)
+                                upd.series = Option.Some(s.ed_series.clone())
+                                upd.series_index = Option.Some(s.ed_series_index.clone())
+                                upd.publisher = Option.Some(s.ed_publisher.clone())
+                                let tgs = Vec.new<str>()
+                                let tp = s.ed_tags.split(",")
+                                let ti: u64 = 0
+                                while ti < tp.len() {
+                                    let t = tp[ti].trim()
+                                    if !t.is_empty() { tgs.push(t.clone()) }
+                                    ti = ti + 1
+                                }
+                                upd.tags = Option.Some(move tgs)
+                                let lgs = Vec.new<str>()
+                                let lp = s.ed_lang.split(",")
+                                let li: u64 = 0
+                                while li < lp.len() {
+                                    let t = lp[li].trim()
+                                    if !t.is_empty() { lgs.push(t.clone()) }
+                                    li = li + 1
+                                }
+                                upd.languages = Option.Some(move lgs)
+                                upd.comments = Option.Some(s.ed_comments.clone())
+                                let r_stars = caliblood_gui.library.parse_i64_safe(s.ed_rating)
+                                if r_stars >= 0 && r_stars <= 5 {
+                                    upd.rating = Option.Some("${r_stars * 2}")
+                                }
+                                try {
+                                    caliblood.calibredb.cmd_set_metadata(s.lib_path, b.id, move upd)?
+                                    s.modal = ModalMode.None
+                                    reload_library(mut s)
+                                    s.status = "Saved metadata for \"${s.ed_title}\""
+                                    s.status_is_err = false
+                                } catch {
+                                    _ => {
+                                        s.status = "Failed to save metadata."
+                                        s.status_is_err = true
+                                    },
+                                }
+                            }
+                        }
+                    },
+                    Msg.RemoveOpen => {
+                        if s.selected_idx.is_some() { s.modal = ModalMode.ConfirmRemove }
+                    },
+                    Msg.RemoveCancel => { s.modal = ModalMode.None },
+                    Msg.RemoveConfirm => {
+                        if s.selected_idx is Option.Some(idx) {
+                            if idx < s.snap.books.len() {
+                                let book_id = s.snap.books[idx].id
+                                let book_title = s.snap.books[idx].title.clone()
+                                try {
+                                    caliblood.calibredb.cmd_remove(s.lib_path, book_id)?
+                                    s.modal = ModalMode.None
+                                    reload_library(mut s)
+                                    s.status = "Removed \"$book_title\" (ID $book_id)"
+                                    s.status_is_err = false
+                                } catch {
+                                    _ => {
+                                        s.status = "Failed to remove book."
+                                        s.status_is_err = true
+                                    },
+                                }
+                            }
+                        }
+                    },
+                    Msg.SearchChanged { value } => {
+                        s.search_text = value
+                        recompute_visible(mut s)
+                    },
+                    Msg.SearchClear => {
+                        s.search_text = ""
+                        s.active_filter = ""
+                        recompute_visible(mut s)
+                    },
+                    Msg.FilterAll => {
+                        s.active_filter = ""
+                        recompute_visible(mut s)
+                    },
+                    Msg.FilterSet { query } => {
+                        s.active_filter = if s.active_filter == query { "" } else { query }
+                        recompute_visible(mut s)
+                    },
+                    Msg.ToggleGroup { group } => {
+                        s.expanded_group = if s.expanded_group == group { TagGroup.None } else { group }
+                    },
+                    Msg.SortBy { col } => {
+                        if s.sort_col == col { s.sort_asc = !s.sort_asc }
+                        else { s.sort_col = col; s.sort_asc = true }
+                        sort_visible(mut s)
+                    },
+                    Msg.SelectBook { idx } => { s.selected_idx = Option.Some(idx) },
+                    Msg.SelectNext => {
+                        if !s.visible.is_empty() {
+                            match s.selected_idx {
+                                Option.None => { s.selected_idx = Option.Some(s.visible[0]) },
+                                Option.Some(cur) => {
+                                    let i: u64 = 0
+                                    while i < s.visible.len() {
+                                        if s.visible[i] == cur && i + 1 < s.visible.len() {
+                                            s.selected_idx = Option.Some(s.visible[i + 1])
+                                            break
+                                        }
+                                        i = i + 1
+                                    }
+                                },
+                            }
+                        }
+                    },
+                    Msg.SelectPrev => {
+                        if !s.visible.is_empty() {
+                            match s.selected_idx {
+                                Option.None => { s.selected_idx = Option.Some(s.visible[0]) },
+                                Option.Some(cur) => {
+                                    let i: u64 = 0
+                                    while i < s.visible.len() {
+                                        if s.visible[i] == cur && i > 0 {
+                                            s.selected_idx = Option.Some(s.visible[i - 1])
+                                            break
+                                        }
+                                        i = i + 1
+                                    }
+                                },
+                            }
+                        }
+                    },
+                    Msg.CloseModal => { s.modal = ModalMode.None },
+                }
+            },
+        )
+    }
+}

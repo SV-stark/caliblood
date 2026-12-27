@@ -1,0 +1,214 @@
+namespace caliblood_gui.library
+
+// Pure data model + Calibre metadata.db adapter backed by `caliblood.calibredb`.
+
+pub struct BookRow {
+    pub id: u64
+    pub title: str
+    pub authors: str
+    pub series: str
+    pub series_index: str
+    pub rating: i64          // Calibre scale: 0..10 (2 per star)
+    pub tags: str
+    pub publisher: str
+    pub language: str
+    pub isbn: str
+    pub pubdate: str
+    pub comments: str
+    pub formats: str         // comma-separated uppercase, e.g. "EPUB, MOBI"
+    pub path: str            // relative path inside library
+}
+
+pub struct Facet {
+    pub name: str
+    pub count: u64
+}
+
+pub struct LibrarySnapshot {
+    pub books: Vec<BookRow>
+    pub authors: Vec<Facet>
+    pub series: Vec<Facet>
+    pub tags: Vec<Facet>
+    pub formats: Vec<Facet>
+    pub languages: Vec<Facet>
+}
+
+pub fn LibrarySnapshot.empty() -> LibrarySnapshot {
+    LibrarySnapshot {
+        books: Vec.new<BookRow>(),
+        authors: Vec.new<Facet>(),
+        series: Vec.new<Facet>(),
+        tags: Vec.new<Facet>(),
+        formats: Vec.new<Facet>(),
+        languages: Vec.new<Facet>(),
+    }
+}
+
+pub fn parse_u64_safe(s: str) -> u64 {
+    try {
+        s.trim().parse_u64()?
+    } catch {
+        _ => 0u64,
+    }
+}
+
+pub fn parse_i64_safe(s: str) -> i64 {
+    try {
+        s.trim().parse_i64()?
+    } catch {
+        _ => 0i64,
+    }
+}
+
+pub fn stars_text(rating: i64) -> str {
+    let clamped = if rating < 0 { 0 } else if rating > 10 { 10 } else { rating }
+    let full = clamped / 2
+    if full <= 0 { return "" }
+    let out = std.bytes.Bytes.new()
+    let i: i64 = 0
+    while i < 5 {
+        if i < full { out.push_str("★") }
+        else { out.push_str("☆") }
+        i = i + 1
+    }
+    try { out.to_str()? } catch { _ => "" }
+}
+
+pub fn year_of(pubdate: str) -> str {
+    let t = pubdate.trim()
+    if t.len() >= 4 {
+        let y = t[0..4].clone()
+        if y == "0101" || y == "0000" { "" } else { y }
+    } else {
+        ""
+    }
+}
+
+pub fn format_list(raw: str) -> Vec<str> {
+    let out = Vec.new<str>()
+    let parts = raw.split(",")
+    let i: u64 = 0
+    while i < parts.len() {
+        let p = parts[i].trim()
+        if !p.is_empty() {
+            out.push(std.text.ascii_upper_str(p))
+        }
+        i = i + 1
+    }
+    out
+}
+
+pub fn plain_comments(raw: str) -> str {
+    if raw.is_empty() { return "" }
+    if raw.contains("<") {
+        let stripped = caliblood.xml.xhtml_to_text(raw)
+        if !stripped.trim().is_empty() { return stripped.trim().clone() }
+    }
+    caliblood.xml.decode_entities(raw).trim().clone()
+}
+
+pub fn facet_push_csv(mut facets: Vec<Facet>, csv: str, upper: bool) {
+    let parts = csv.split(",")
+    let i: u64 = 0
+    while i < parts.len() {
+        let raw = parts[i].trim()
+        if !raw.is_empty() {
+            let name = if upper { std.text.ascii_upper_str(raw) } else { raw.clone() }
+            let found = false
+            let j: u64 = 0
+            while j < facets.len() {
+                if facets[j].name == name {
+                    facets[j].count = facets[j].count + 1
+                    found = true
+                    break
+                }
+                j = j + 1
+            }
+            if !found {
+                facets.push(Facet { name: move name, count: 1u64 })
+            }
+        }
+        i = i + 1
+    }
+}
+
+pub fn load_library(lib_path: str) -> LibrarySnapshot needs { std.sys.Fs } fails { caliblood.calibredb.DbError } {
+    let sql = "SELECT b.id, b.title, COALESCE((SELECT group_concat(a.name, ', ') FROM books_authors_link bal JOIN authors a ON a.id = bal.author WHERE bal.book = b.id), ''), COALESCE((SELECT s.name FROM books_series_link bsl JOIN series s ON s.id = bsl.series WHERE bsl.book = b.id LIMIT 1), ''), CAST(COALESCE(b.series_index, 1) AS TEXT), COALESCE((SELECT r.rating FROM books_ratings_link brl JOIN ratings r ON r.id = brl.rating WHERE brl.book = b.id LIMIT 1), 0), COALESCE((SELECT group_concat(t.name, ', ') FROM books_tags_link btl JOIN tags t ON t.id = btl.tag WHERE btl.book = b.id), ''), COALESCE((SELECT p.name FROM books_publishers_link bpl JOIN publishers p ON p.id = bpl.publisher WHERE bpl.book = b.id LIMIT 1), ''), COALESCE((SELECT l.lang_code FROM books_languages_link bll JOIN languages l ON l.id = bll.lang_code WHERE bll.book = b.id LIMIT 1), ''), COALESCE(b.isbn, ''), COALESCE(b.pubdate, ''), COALESCE((SELECT c.text FROM comments c WHERE c.book = b.id LIMIT 1), ''), COALESCE((SELECT group_concat(UPPER(d.format), ', ') FROM data d WHERE d.book = b.id), ''), COALESCE(b.path, '') FROM books b ORDER BY b.id DESC"
+
+    let rows = caliblood.calibredb.query_rows(lib_path, sql)?
+    let books = Vec.with_capacity<BookRow>(rows.len())
+    let authors = Vec.new<Facet>()
+    let series = Vec.new<Facet>()
+    let tags = Vec.new<Facet>()
+    let formats = Vec.new<Facet>()
+    let languages = Vec.new<Facet>()
+
+    let i: u64 = 0
+    while i < rows.len() {
+        let r = rows[i]
+        if r.len() >= 14 {
+            let b = BookRow {
+                id: parse_u64_safe(r[0]),
+                title: r[1].clone(),
+                authors: r[2].clone(),
+                series: r[3].clone(),
+                series_index: r[4].clone(),
+                rating: parse_i64_safe(r[5]),
+                tags: r[6].clone(),
+                publisher: r[7].clone(),
+                language: r[8].clone(),
+                isbn: r[9].clone(),
+                pubdate: r[10].clone(),
+                comments: r[11].clone(),
+                formats: r[12].clone(),
+                path: r[13].clone(),
+            }
+            facet_push_csv(mut authors, b.authors, false)
+            facet_push_csv(mut series, b.series, false)
+            facet_push_csv(mut tags, b.tags, false)
+            facet_push_csv(mut formats, b.formats, true)
+            facet_push_csv(mut languages, b.language, false)
+            books.push(move b)
+        }
+        i = i + 1
+    }
+
+    LibrarySnapshot {
+        books: move books,
+        authors: move authors,
+        series: move series,
+        tags: move tags,
+        formats: move formats,
+        languages: move languages,
+    }
+}
+
+pub fn matching_ids_for_query(lib_path: str, query: str) -> Vec<u64> needs { std.sys.Fs } fails { caliblood.calibredb.DbError } {
+    let where_sql = caliblood.calibredb.where_for_search(lib_path, query)?
+    let sql = "SELECT b.id FROM books b WHERE $where_sql"
+    let rows = caliblood.calibredb.query_rows(lib_path, sql)?
+    let ids = Vec.with_capacity<u64>(rows.len())
+    let i: u64 = 0
+    while i < rows.len() {
+        if !rows[i].is_empty() {
+            ids.push(parse_u64_safe(rows[i][0]))
+        }
+        i = i + 1
+    }
+    ids
+}
+
+test "stars_text renders calibre 0-10 ratings" {
+    assert stars_text(0) == ""
+    assert stars_text(6) == "★★★☆☆"
+    assert stars_text(10) == "★★★★★"
+}
+
+test "year_of and format_list helpers" {
+    assert year_of("2024-05-12T00:00:00+00:00") == "2024"
+    assert year_of("0101-01-01") == ""
+    let fmts = format_list("epub, mobi, azw3")
+    assert fmts.len() == 3
+    assert fmts[0] == "EPUB"
+    assert fmts[2] == "AZW3"
+}
