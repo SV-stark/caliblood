@@ -1,6 +1,6 @@
 # USAGE
 
-Complete CLI reference for **`caliblood`** (v0.6.0).
+Complete CLI reference for **`caliblood`** (v0.8.0).
 
 ## Global Conventions
 

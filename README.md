@@ -67,7 +67,7 @@ curl -fsSLO https://raw.githubusercontent.com/SV-stark/caliblood/HEAD/install.sh
 sh install.sh
 ```
 
-The installers resolve the latest GitHub release, download the matching binary plus `SHA256SUMS.txt`, verify SHA-256, and install `caliblood` (`caliblood.exe` on Windows). Pin a version with `--version 0.6.0` (or `-Version 0.6.0` on Windows) and override the repository with `CALIBLOOD_REPO`/`--repo`. Release assets are named `caliblood-windows-x86_64.exe`, `caliblood-linux-x86_64`, and `caliblood-macos-arm64`.
+The installers resolve the latest GitHub release, download the matching binary plus `SHA256SUMS.txt`, verify SHA-256, and install `caliblood` (`caliblood.exe` on Windows). Pin a version with `--version 0.8.0` (or `-Version 0.8.0` on Windows) and override the repository with `CALIBLOOD_REPO`/`--repo`. Release assets are named `caliblood-windows-x86_64.exe`, `caliblood-linux-x86_64`, and `caliblood-macos-arm64`.
 
 ---
 

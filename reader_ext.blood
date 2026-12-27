@@ -466,9 +466,106 @@ test "kfx rejects garbage header cleanly" {
     assert rejected
 }
 
+// ---------------------------------------------------------------------------
+// 5. First-party package helpers (regex, fuzzy, image)
+// ---------------------------------------------------------------------------
+
+pub fn regex_is_match(pattern: str, text: str) -> bool fails { regex.Refused } {
+    let m = regex.Matcher.compile(pattern, regex.CompileOptions {})?
+    m.is_match_bytes_at(text, 0)
+}
+
+pub fn regex_find_all(pattern: str, text: str) -> Vec<str> fails { regex.Refused } {
+    let m = regex.Matcher.compile(pattern, regex.CompileOptions {})?
+    let out = Vec.new<str>()
+    let from: u64 = 0
+    while from <= text.len() {
+        match m.find_bytes_at(text, from) {
+            Option.Some(sp) => {
+                out.push(text[sp.lo..sp.hi].clone())
+                from = if sp.hi > sp.lo { sp.hi } else { sp.hi + 1 }
+            },
+            Option.None => break,
+        }
+    }
+    out
+}
+
+pub fn fuzzy_rank(query: str, items: [str], limit: u64) -> Vec<fuzzy.Ranked> {
+    let m = fuzzy.Matcher.new(fuzzy.CaseMode.Smart)
+    m.rank_lines(query, items, limit, fuzzy.QueryMode.Fuzzy)
+}
+
+pub fn probe_cover(bytes: [u8]) -> Option<image.Header> {
+    image.probe(bytes, image.Caps.default())
+}
+
+pub fn resize_cover_png(bytes: [u8], max_w: u32, max_h: u32) -> Vec<u8> fails { image.Error } {
+    let src = image.decode(bytes, image.Caps.default())?
+    let target_w = src.w
+    let target_h = src.h
+    if max_w > 0 && target_w > max_w {
+        target_h = ((target_h.to_u64() * max_w.to_u64()) / target_w.to_u64()).to_u32()
+        target_w = max_w
+    }
+    if max_h > 0 && target_h > max_h {
+        target_w = ((target_w.to_u64() * max_h.to_u64()) / target_h.to_u64()).to_u32()
+        target_h = max_h
+    }
+    if target_w == 0 { target_w = 1 }
+    if target_h == 0 { target_h = 1 }
+    let out_img = if target_w == src.w && target_h == src.h {
+        move src
+    } else {
+        image.resample(src, target_w, target_h, image.Filter.Lanczos)?
+    }
+    image.png_encode(out_img)?
+}
+
 test "xml tolerates malformed entities and unclosed tags" {
     let evs = caliblood.xml.parse("<p>Hello &badent; <br>unclosed")
     assert !evs.is_empty()
     let txt = caliblood.xml.xhtml_to_text("<p>A &amp; B <b>bold")
     assert txt.contains("A & B")
+}
+
+test "regex search finds matches" {
+    assert regex_is_match("[0-9]{4}", "Published in 2026.")?
+    let hits = regex_find_all("[0-9]+", "ch 1, ch 12, ch 300")?
+    assert hits.len() == 3
+    assert hits[1] == "12"
+}
+
+test "fuzzy ranks book titles" {
+    let titles = Vec.new<str>()
+    titles.push("The Great Gatsby")
+    titles.push("Dune")
+    titles.push("The Dune Messiah")
+    let ranked = fuzzy_rank("dune", titles.view_of(), 2u64)
+    assert ranked.len() == 2
+    assert ranked[0].index == 1u64
+}
+
+test "image cover probe and resize roundtrip" {
+    let pixels = Vec.with_capacity<u8>(4 * 4 * 4)
+    let i: u64 = 0
+    while i < 16 {
+        pixels.push(255u8); pixels.push(128u8); pixels.push(0u8); pixels.push(255u8)
+        i = i + 1
+    }
+    let img = image.Image { w: 4u32, h: 4u32, pixels: move pixels }
+    let png = image.png_encode(img)?
+    let hdr = probe_cover(png.view_of())
+    assert hdr is Option.Some(h) && h.w == 4u32 && h.h == 4u32
+    let resized = resize_cover_png(png.view_of(), 2u32, 2u32)?
+    let hdr2 = probe_cover(resized.view_of())
+    assert hdr2 is Option.Some(h2) && h2.w == 2u32 && h2.h == 2u32
+}
+
+test "md renders gfm to html and ansi" {
+    let h = caliblood.convert.markdown_to_html("# Hi\n\n**bold** and *italic*")
+    assert h.contains("<strong>bold</strong>")
+    assert h.contains("<em>italic</em>")
+    let a = caliblood.convert.markdown_to_ansi("**Ready**", 80u64)
+    assert a.contains("Ready")
 }

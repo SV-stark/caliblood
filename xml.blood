@@ -39,224 +39,92 @@ fn is_name_stop(b: u8) -> bool {
     is_ws(b) || b == 62 || b == 47 || b == 61 // '>', '/', '='
 }
 
-fn hex_val(b: u8) -> i64 {
-    if b >= 48 && b <= 57 { return (b - 48).to_i64() }
-    if b >= 65 && b <= 70 { return (b - 55).to_i64() }
-    if b >= 97 && b <= 102 { return (b - 87).to_i64() }
-    -1
-}
-
 pub fn decode_entities(s: str) -> str {
-    let out = std.bytes.Bytes.new()
-    let n = s.len()
-    let i = 0
-    while i < n {
-        let b = s.byte(i)
-        if b == 38 { // '&'
-            let semi = i + 1
-            let limit = if i + 12 < n { i + 12 } else { n }
-            let found = false
-            while semi < limit {
-                if s.byte(semi) == 59 { // ';'
-                    found = true
-                    break
-                }
-                semi = semi + 1
-            }
-            if found {
-                let ent = s[(i + 1)..semi]
-                if ent == "amp" {
-                    out.push_byte(38)
-                    i = semi + 1
-                    continue
-                } else if ent == "lt" {
-                    out.push_byte(60)
-                    i = semi + 1
-                    continue
-                } else if ent == "gt" {
-                    out.push_byte(62)
-                    i = semi + 1
-                    continue
-                } else if ent == "quot" {
-                    out.push_byte(34)
-                    i = semi + 1
-                    continue
-                } else if ent == "apos" {
-                    out.push_byte(39)
-                    i = semi + 1
-                    continue
-                } else if ent == "nbsp" {
-                    out.push_byte(32)
-                    i = semi + 1
-                    continue
-                } else if ent.len() >= 2 && ent.byte(0) == 35 { // '#'
-                    let cp: i64 = 0
-                    let ok = true
-                    if ent.byte(1) == 120 || ent.byte(1) == 88 { // 'x' or 'X'
-                        let k = 2
-                        if k == ent.len() { ok = false }
-                        while k < ent.len() {
-                            let v = hex_val(ent.byte(k))
-                            if v < 0 { ok = false; break }
-                            cp = cp * 16 + v
-                            k = k + 1
-                        }
-                    } else {
-                        let k = 1
-                        while k < ent.len() {
-                            let d = ent.byte(k)
-                            if d < 48 || d > 57 { ok = false; break }
-                            cp = cp * 10 + (d - 48).to_i64()
-                            k = k + 1
-                        }
-                    }
-                    if ok && cp >= 0 && cp <= 1_114_111 {
-                        if cp < 128 {
-                            out.push_byte(cp.to_u8())
-                        } else if cp < 2048 {
-                            out.push_byte((0xC0 | (cp >> 6)).to_u8())
-                            out.push_byte((0x80 | (cp & 0x3F)).to_u8())
-                        } else if cp < 65536 {
-                            out.push_byte((0xE0 | (cp >> 12)).to_u8())
-                            out.push_byte((0x80 | ((cp >> 6) & 0x3F)).to_u8())
-                            out.push_byte((0x80 | (cp & 0x3F)).to_u8())
-                        } else {
-                            out.push_byte((0xF0 | (cp >> 18)).to_u8())
-                            out.push_byte((0x80 | ((cp >> 12) & 0x3F)).to_u8())
-                            out.push_byte((0x80 | ((cp >> 6) & 0x3F)).to_u8())
-                            out.push_byte((0x80 | (cp & 0x3F)).to_u8())
-                        }
-                        i = semi + 1
-                        continue
-                    }
-                }
-            }
-        }
-        out.push_byte(b)
-        i = i + 1
-    }
-    try { out.to_str()? } catch { std.Malformed { .. } => s.clone() }
+    html.decode_entities(s)
 }
 
 pub fn parse(src: str) -> Vec<XmlEvent> {
     let events = Vec.new<XmlEvent>()
-    let n = src.len()
-    let i = 0
-
-    while i < n {
-        if src.byte(i) == 60 { // '<'
-            // Comment <!-- ... -->
-            if i + 4 <= n && src.byte(i + 1) == 33 && src.byte(i + 2) == 45 && src.byte(i + 3) == 45 {
-                let end = try { src.find_from("-->", i + 4)? + 3 } catch { NotFound => n }
-                i = end
-                continue
-            }
-            // CDATA <![CDATA[ ... ]]>
-            if i + 9 <= n && src.byte(i + 1) == 33 && src.byte(i + 2) == 91 && src.byte(i + 3) == 67 && src.byte(i + 4) == 68 && src.byte(i + 5) == 65 && src.byte(i + 6) == 84 && src.byte(i + 7) == 65 && src.byte(i + 8) == 91 {
-                let close = try { src.find_from("]]>", i + 9)? } catch { NotFound => n }
-                let text = src[(i + 9)..close].clone()
-                if !text.is_empty() {
-                    events.push(XmlEvent.Text { text: move text })
+    let s = xml.Scanner.new()
+    s.push(src)
+    s.finish()
+    loop {
+        let step = try {
+            s.next()?
+        } catch {
+            _ => break,
+        }
+        let buf = s.buffer()
+        match step {
+            xml.Step.Token { token } => {
+                match token.kind {
+                    xml.TokenKind.StartTag => {
+                        let name = try { std.text.from_utf8_slice(token.qualified(buf))? } catch { _ => "" }
+                        let attrs = Vec.new<Attr>()
+                        let it = token.attrs(buf)
+                        loop {
+                            match it.next(buf) {
+                                Option.Some(a) => {
+                                    let aname = try { std.text.from_utf8_slice(a.qualified(buf))? } catch { _ => "" }
+                                    let aval_raw = try { std.text.from_utf8_slice(a.raw_value(buf))? } catch { _ => "" }
+                                    let aval = html.decode_entities(aval_raw)
+                                    if !aname.is_empty() {
+                                        attrs.push(Attr { name: move aname, value: move aval })
+                                    }
+                                },
+                                Option.None => break,
+                            }
+                        }
+                        if !name.is_empty() {
+                            events.push(XmlEvent.StartElement { name: move name, attrs: move attrs, self_closing: false })
+                        }
+                    },
+                    xml.TokenKind.EmptyTag => {
+                        let name = try { std.text.from_utf8_slice(token.qualified(buf))? } catch { _ => "" }
+                        let attrs = Vec.new<Attr>()
+                        let it = token.attrs(buf)
+                        loop {
+                            match it.next(buf) {
+                                Option.Some(a) => {
+                                    let aname = try { std.text.from_utf8_slice(a.qualified(buf))? } catch { _ => "" }
+                                    let aval_raw = try { std.text.from_utf8_slice(a.raw_value(buf))? } catch { _ => "" }
+                                    let aval = html.decode_entities(aval_raw)
+                                    if !aname.is_empty() {
+                                        attrs.push(Attr { name: move aname, value: move aval })
+                                    }
+                                },
+                                Option.None => break,
+                            }
+                        }
+                        if !name.is_empty() {
+                            events.push(XmlEvent.StartElement { name: move name, attrs: move attrs, self_closing: true })
+                        }
+                    },
+                    xml.TokenKind.EndTag => {
+                        let name = try { std.text.from_utf8_slice(token.qualified(buf))? } catch { _ => "" }
+                        if !name.is_empty() {
+                            events.push(XmlEvent.EndElement { name: move name })
+                        }
+                    },
+                    xml.TokenKind.Text => {
+                        let raw = try { std.text.from_utf8_slice(token.content(buf))? } catch { _ => "" }
+                        if !raw.is_empty() {
+                            let decoded = html.decode_entities(raw)
+                            events.push(XmlEvent.Text { text: move decoded })
+                        }
+                    },
+                    xml.TokenKind.Cdata => {
+                        let text = try { std.text.from_utf8_slice(token.content(buf))? } catch { _ => "" }
+                        if !text.is_empty() {
+                            events.push(XmlEvent.Text { text: move text })
+                        }
+                    },
+                    xml.TokenKind.Comment | xml.TokenKind.Pi | xml.TokenKind.Declaration => {},
                 }
-                i = if close + 3 <= n { close + 3 } else { n }
-                continue
-            }
-            // Processing instruction <? ... ?>
-            if i + 2 <= n && src.byte(i + 1) == 63 {
-                let end = try { src.find_from("?>", i + 2)? + 2 } catch { NotFound => n }
-                i = end
-                continue
-            }
-            // Declaration <!DOCTYPE ...> etc.
-            if i + 2 <= n && src.byte(i + 1) == 33 {
-                let end = try { src.find_from(">", i + 2)? + 1 } catch { NotFound => n }
-                i = end
-                continue
-            }
-            // Closing tag </name>
-            if i + 2 <= n && src.byte(i + 1) == 47 { // '/'
-                let k = i + 2
-                while k < n && is_ws(src.byte(k)) { k = k + 1 }
-                let ns = k
-                while k < n && !is_name_stop(src.byte(k)) { k = k + 1 }
-                let name = src[ns..k].clone()
-                while k < n && src.byte(k) != 62 { k = k + 1 }
-                if k < n { k = k + 1 }
-                if !name.is_empty() {
-                    events.push(XmlEvent.EndElement { name: move name })
-                }
-                i = k
-                continue
-            }
-            // Opening / self-closing tag <name attr="val" ... />
-            let k = i + 1
-            while k < n && is_ws(src.byte(k)) { k = k + 1 }
-            let ns = k
-            while k < n && !is_name_stop(src.byte(k)) { k = k + 1 }
-            let name = src[ns..k].clone()
-            let attrs = Vec.new<Attr>()
-            let self_closing = false
-
-            while k < n {
-                while k < n && is_ws(src.byte(k)) { k = k + 1 }
-                if k >= n { break }
-                let c = src.byte(k)
-                if c == 62 { // '>'
-                    k = k + 1
-                    break
-                }
-                if c == 47 { // '/'
-                    self_closing = true
-                    k = k + 1
-                    while k < n && src.byte(k) != 62 { k = k + 1 }
-                    if k < n { k = k + 1 }
-                    break
-                }
-                let ans = k
-                while k < n && !is_name_stop(src.byte(k)) { k = k + 1 }
-                let aname = src[ans..k].clone()
-                while k < n && is_ws(src.byte(k)) { k = k + 1 }
-                let aval = ""
-                if k < n && src.byte(k) == 61 { // '='
-                    k = k + 1
-                    while k < n && is_ws(src.byte(k)) { k = k + 1 }
-                    if k < n && (src.byte(k) == 34 || src.byte(k) == 39) {
-                        let quote = src.byte(k)
-                        k = k + 1
-                        let vs = k
-                        while k < n && src.byte(k) != quote { k = k + 1 }
-                        aval = decode_entities(src[vs..k].clone())
-                        if k < n { k = k + 1 }
-                    } else {
-                        let vs = k
-                        while k < n && !is_ws(src.byte(k)) && src.byte(k) != 62 { k = k + 1 }
-                        aval = decode_entities(src[vs..k].clone())
-                    }
-                }
-                if !aname.is_empty() {
-                    attrs.push(Attr { name: move aname, value: move aval })
-                }
-            }
-
-            if !name.is_empty() {
-                events.push(XmlEvent.StartElement {
-                    name: move name,
-                    attrs: move attrs,
-                    self_closing: self_closing,
-                })
-            }
-            i = k
-        } else {
-            let ts = i
-            while i < n && src.byte(i) != 60 { i = i + 1 }
-            let raw = src[ts..i]
-            if !raw.is_empty() {
-                let decoded = decode_entities(raw.clone())
-                events.push(XmlEvent.Text { text: move decoded })
-            }
+            },
+            xml.Step.NeedMore | xml.Step.Eof => break,
         }
     }
-
     events
 }
 
@@ -322,19 +190,7 @@ pub fn xhtml_to_text(src: str) -> str {
 }
 
 pub fn escape_xml(s: str) -> str {
-    let out = std.bytes.Bytes.new()
-    let i = 0
-    while i < s.len() {
-        let b = s.byte(i)
-        if b == 38 { out.push_str("&amp;") }
-        else if b == 60 { out.push_str("&lt;") }
-        else if b == 62 { out.push_str("&gt;") }
-        else if b == 34 { out.push_str("&quot;") }
-        else if b == 39 { out.push_str("&apos;") }
-        else { out.push_byte(b) }
-        i = i + 1
-    }
-    try { out.to_str()? } catch { std.Malformed { .. } => s.clone() }
+    html.escape_text(s)
 }
 
 pub fn smarten_punctuation(s: str) -> str {

@@ -174,48 +174,49 @@ pub fn txt_to_epub(title: str, author: str, text: str) -> Vec<u8> {
     build_epub3_from_chapters(title, author, chap_titles, chap_bodies)
 }
 
-pub fn markdown_to_epub(title: str, author: str, md: str) -> Vec<u8> {
-    let lines = md.lines()
+pub fn markdown_to_html(src: str) -> str {
+    md.to_html_with(src, md.Options.gfm())
+}
+
+pub fn markdown_to_ansi(src: str, width: u64) -> str {
+    md.to_ansi(src, width)
+}
+
+pub fn markdown_to_epub(title: str, author: str, src: str) -> Vec<u8> {
+    let lines = src.lines()
     let chap_titles = Vec.new<str>()
     let chap_bodies = Vec.new<str>()
     let cur_title = title.clone()
-    let cur_body = std.bytes.Bytes.new()
+    let cur_md = std.bytes.Bytes.new()
     let started = false
 
     let i = 0
     while i < lines.len() {
-        let line = lines[i].trim()
+        let raw_line = lines[i]
+        let line = raw_line.trim()
         if line.starts_with("# ") {
             if started {
+                let sec = try { cur_md.to_str()? } catch { std.Malformed { .. } => "" }
                 chap_titles.push(cur_title.clone())
-                chap_bodies.push(try { cur_body.to_str()? } catch { std.Malformed { .. } => "" })
-                cur_body.clear()
+                chap_bodies.push(md.to_html_with(sec, md.Options.gfm()))
+                cur_md.clear()
             }
             cur_title = line[2..line.len()].trim()
-            cur_body.push_str("<h1>${caliblood.xml.escape_xml(cur_title)}</h1>\n")
+            cur_md.push_str(raw_line)
+            cur_md.push_byte(10)
             started = true
-        } else if line.starts_with("## ") {
-            let h = line[3..line.len()].trim()
-            cur_body.push_str("<h2>${caliblood.xml.escape_xml(h)}</h2>\n")
-            started = true
-        } else if line.starts_with("### ") {
-            let h = line[4..line.len()].trim()
-            cur_body.push_str("<h3>${caliblood.xml.escape_xml(h)}</h3>\n")
-            started = true
-        } else if line.starts_with("- ") {
-            let item = line[2..line.len()].trim()
-            cur_body.push_str("<p>&#8226; ${caliblood.xml.escape_xml(item)}</p>\n")
-            started = true
-        } else if !line.is_empty() {
-            cur_body.push_str("<p>${caliblood.xml.escape_xml(line)}</p>\n")
-            started = true
+        } else {
+            cur_md.push_str(raw_line)
+            cur_md.push_byte(10)
+            if !line.is_empty() { started = true }
         }
         i = i + 1
     }
 
     if started || chap_titles.is_empty() {
+        let sec = try { cur_md.to_str()? } catch { std.Malformed { .. } => "" }
         chap_titles.push(cur_title.clone())
-        chap_bodies.push(try { cur_body.to_str()? } catch { std.Malformed { .. } => "" })
+        chap_bodies.push(md.to_html_with(sec, md.Options.gfm()))
     }
 
     build_epub3_from_chapters(title, author, chap_titles, chap_bodies)

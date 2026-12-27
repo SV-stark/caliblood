@@ -1,6 +1,6 @@
 Package {
     name: "caliblood"
-    version: "0.7.0"
+    version: "0.8.0"
     entry: "caliblood.main"
-    deps: [Dep { name: "bsqlite", source: .Blood, caps: [.Clock, .Fs, .Stdio] }]
+    deps: [Dep { name: "bsqlite", source: .Blood, caps: [.Clock, .Fs, .Stdio] }, Dep { name: "zip", source: .Blood }, Dep { name: "xml", source: .Blood }, Dep { name: "html", source: .Blood }, Dep { name: "regex", source: .Blood }, Dep { name: "fuzzy", source: .Blood }, Dep { name: "image", source: .Blood }, Dep { name: "md", source: .Blood }]
 }

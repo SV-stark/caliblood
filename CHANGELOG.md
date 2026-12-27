@@ -2,6 +2,18 @@
 
 All notable changes to **`caliblood`** will be documented in this file.
 
+## [0.8.0] - 2026-12-27
+
+### Changed
+- **First-party Blood packages (`v0.0.25`)** — added `zip`, `xml`, `html`, `regex`, `fuzzy`, `image`, and `md` (plus transitive `ansi`) and updated `bsqlite` from `v0.0.23` to `v0.0.25`.
+- **`zip.blood`** — replaced custom ZIP parser/writer internals with Blood's `zip.Archive`, `zip.Options`, and `zip.Method` while preserving the existing `caliblood.zip` API (`ZipArchive`, `ZipBuilder`, `ZipEntry`, `ZipError`).
+- **`xml.blood`** — backed `parse` with Blood's streaming `xml.Scanner`, replaced entity decoding with `html.decode_entities` (full WHATWG entity table), and delegated `escape_xml` to `html.escape_text` (−144 lines).
+- **`convert.blood`** — replaced the hand-rolled Markdown parser in `markdown_to_epub` with `md.to_html_with(..., md.Options.gfm())` and exported `markdown_to_html` and `markdown_to_ansi`.
+
+### Added
+- **Reader extension helpers** (`reader_ext.blood`) — added `regex_is_match`, `regex_find_all`, `fuzzy_rank`, `probe_cover`, and `resize_cover_png` backed by Blood's `regex`, `fuzzy`, and `image` packages.
+- **Tests** — added unit tests for `regex`, `fuzzy`, `image` cover probe/resize, and `md` GFM HTML/ANSI rendering.
+
 ## [0.7.0] - 2026-12-27
 
 ### Added

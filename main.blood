@@ -23,7 +23,7 @@ fn writeln(s: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
     std.sys.Stdio.write_out("$s\n")?
 }
 
-const CALIBLOOD_VERSION: str = "0.7.0"
+const CALIBLOOD_VERSION: str = "0.8.0"
 
 fn normalize_args(args: Vec<str>) -> Vec<str> {
     let out = Vec.new<str>()
