@@ -9,9 +9,9 @@
 <p align="center">
   <a href="https://github.com/SV-stark/caliblood/releases"><img src="https://img.shields.io/github/v/release/SV-stark/caliblood?style=flat&colorA=111111&colorB=c41224&label=release" alt="Release"></a>
   <a href="https://github.com/SV-stark/caliblood/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/SV-stark/caliblood/ci.yml?style=flat&colorA=111111&colorB=c41224&label=CI" alt="CI"></a>
-  <a href="https://github.com/anomalyco/blood"><img src="https://img.shields.io/badge/Blood-0.0.23+-c41224?style=flat&colorA=111111&colorB=c41224" alt="Blood 0.0.23+"></a>
+  <a href="https://github.com/anomalyco/blood"><img src="https://img.shields.io/badge/Blood-0.0.25+-c41224?style=flat&colorA=111111&colorB=c41224" alt="Blood 0.0.25+"></a>
   <a href="#capabilities"><img src="https://img.shields.io/badge/SQLite-embedded_bsqlite-c41224?style=flat&colorA=111111&colorB=c41224" alt="Embedded SQLite"></a>
-  <a href="#development"><img src="https://img.shields.io/badge/tests-27%2F27_passing-c41224?style=flat&colorA=111111&colorB=c41224" alt="Tests 27/27 passing"></a>
+  <a href="#development"><img src="https://img.shields.io/badge/tests-35%2F35_passing-c41224?style=flat&colorA=111111&colorB=c41224" alt="Tests 35/35 passing"></a>
   <a href="#install"><img src="https://img.shields.io/badge/platforms-win_%7C_linux_%7C_macOS-c41224?style=flat&colorA=111111&colorB=c41224" alt="Platforms"></a>
   <a href="#license"><img src="https://img.shields.io/badge/license-MIT-111111?style=flat&colorA=111111&colorB=c41224" alt="MIT License"></a>
 </p>
@@ -41,6 +41,7 @@ Automatic timestamped backups before every mutation, trigger-preserving transact
 <p align="center">
   <a href="#install">Install</a> ·
   <a href="#quick-start">Quick Start</a> ·
+  <a href="#desktop-gui">Desktop GUI</a> ·
   <a href="#performance">Performance</a> ·
   <a href="#capabilities">Capabilities</a> ·
   <a href="#architecture">Architecture</a> ·
@@ -121,6 +122,32 @@ See [API.md](API.md) for the ebook reader backend JSON API, [USAGE.md](USAGE.md)
 
 ---
 
+## Desktop GUI
+
+<p align="center">
+  <img src="./assets/caliblood-logo.png" alt="caliblood desktop logo" width="112">
+</p>
+
+`caliblood` includes a native desktop GUI built with **[BloodHeroUI](https://github.com/Porabuild/BloodHeroUI) `v0.2.0`** and `ui.app` (`gui.blood`, entrypoint `caliblood.gui.main`), with the custom multi-size icon (`assets/caliblood.ico`) embedded as PE icon group `1` on Windows for the taskbar, titlebar, Alt-Tab, and Explorer.
+
+- **Library browser:** Auto-loads your Calibre `metadata.db` via embedded `bsqlite`, with live search/filtering by title, author, format, or series.
+- **Unified reader:** Opens **EPUB, KFX, AZW3, MOBI, FB2, and CBZ** files directly via `caliblood.engine.Book.open`, with chapter navigation and a collapsible TOC list.
+- **Metadata & stats inspector:** Shows selected book metadata, format chips, chapter count, and word count.
+- **Theming:** Dark/Light toggle and 7 OKLCH accent presets (`Blood Red`, `Blue`, `Emerald`, `Rose`, `Amber`, `Violet`, `Cyan`).
+
+```powershell
+# Run directly
+blood run caliblood.gui.main
+
+# Build standalone Windows executable with embedded logo icon
+blood build caliblood.gui.main -o caliblood-gui.exe
+.\caliblood-gui.exe
+```
+
+*(A separate `gui/` workspace member, `caliblood_gui`, is also available in the repository.)*
+
+---
+
 ## Performance
 
 Release benchmark against `ebook-rs` `0.23.1` on *Alice in Wonderland* EPUB3 (`956 KB`, `alice.txt` = `145,057 B`), 1 warmup + 5 timed runs:
@@ -193,15 +220,16 @@ Release benchmark against `ebook-rs` `0.23.1` on *Alice in Wonderland* EPUB3 (`9
 
 ## Development
 
-Requires **Blood `0.0.23`+** and **LLVM `18`+** (`clang`, `lld-link`, `LLVM-C.dll`; Linux needs Clang `16`+). No external `sqlite3` binary is required — `metadata.db` access is compiled in via the pure-Blood `bsqlite` package.
+Requires **Blood `0.0.25`+** and **LLVM `18`+** (`clang`, `lld-link`, `LLVM-C.dll`; Linux needs Clang `16`+). No external `sqlite3` binary is required — `metadata.db` access is compiled in via the pure-Blood `bsqlite` package.
 
 ```powershell
 blood check
 blood test
 blood build --release -o caliblood.exe
+blood build caliblood.gui.main -o caliblood-gui.exe
 ```
 
-The test suite (**`27/27` passing**) covers ZIP, XML, EPUB 2/3, conversions, KFX/Ion 1.0 roundtrips, PalmDOC LZ77 compress/decompress & MOBI writer roundtrips, `search_query`, `api` JSON escaping & search, HTML sanitization, analytics, RAG chunking, malformed-input handling (truncated ZIP/PDB/KFX & XML entities), and `calibredb`.
+The test suite (**`35/35` passing**) covers ZIP, XML, EPUB 2/3, conversions, KFX/Ion 1.0 roundtrips, PalmDOC LZ77 compress/decompress & MOBI writer roundtrips, `search_query`, `api` JSON escaping & search, HTML sanitization, analytics, RAG chunking, malformed-input handling (truncated ZIP/PDB/KFX & XML entities), and `calibredb`.
 
 ---
 

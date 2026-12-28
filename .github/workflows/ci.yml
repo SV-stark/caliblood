@@ -61,5 +61,6 @@ jobs:
       - name: Check and test
         shell: bash
         run: |
+          blood pkg fetch
           blood check
           blood test

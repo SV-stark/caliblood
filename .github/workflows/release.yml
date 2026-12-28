@@ -81,6 +81,7 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
+          blood pkg fetch
           blood check
           blood test
           blood build --release -o caliblood.exe
@@ -96,6 +97,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          blood pkg fetch
           blood check
           blood test
           blood build --release -o caliblood

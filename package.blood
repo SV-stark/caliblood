@@ -2,6 +2,12 @@ Package {
     name: "caliblood"
     version: "0.8.0"
     entry: "caliblood.main"
+    windows: Windows {
+        icon: "assets/caliblood.ico"
+        product: "caliblood"
+        description: "caliblood ebook library manager and reader"
+        company: "caliblood"
+    }
     deps: [
         Dep { name: "bsqlite", source: .Blood, caps: [.Clock, .Fs, .Stdio] }
         Dep { name: "zip", source: .Blood }
