@@ -1,0 +1,653 @@
+namespace caliblood.gui
+
+pub struct BookRow {
+    pub id: u64
+    pub title: str
+    pub author: str
+    pub path: str
+    pub formats: str
+    pub series: str
+    pub publisher: str
+    pub language: str
+    pub rating: str
+    pub pubdate: str
+}
+
+pub struct OpenBookView {
+    pub title: str
+    pub authors: str
+    pub format: str
+    pub path: str
+    pub chapters: Vec<str>
+    pub chapter_titles: Vec<str>
+    pub chapter_idx: u64
+    pub word_count: u64
+}
+
+pub enum Msg {
+    ToggleTheme
+    NextPreset
+    SetLibPath { value: str }
+    LoadLibrary
+    SetSearch { value: str }
+    SetFilePath { value: str }
+    OpenDirectFile
+    SelectBook { idx: u64 }
+    OpenSelectedBook
+    SelectChapter { idx: u64 }
+    PrevChapter
+    NextChapter
+    ToggleChapters
+    DismissAlert
+}
+
+pub struct AppState {
+    pub dark: bool = true
+    pub preset_idx: u64 = 6
+    pub lib_path: str = ""
+    pub file_path: str = ""
+    pub search: str = ""
+    pub books: Vec<BookRow> = Vec.new<BookRow>()
+    pub selected_idx: Option<u64> = .None
+    pub open_book: Option<OpenBookView> = .None
+    pub show_chapters: bool = false
+    pub status: str = ""
+    pub is_error: bool = false
+}
+
+fn preset_at(idx: u64) -> hero.theme.Preset {
+    match idx % 7u64 {
+        0 => .Default,
+        1 => .Emerald,
+        2 => .Rose,
+        3 => .Amber,
+        4 => .Violet,
+        5 => .Cyan,
+        _ => .BloodRed,
+    }
+}
+
+fn preset_label(idx: u64) -> str {
+    match idx % 7u64 {
+        0 => "Blue",
+        1 => "Emerald",
+        2 => "Rose",
+        3 => "Amber",
+        4 => "Violet",
+        5 => "Cyan",
+        _ => "Blood Red",
+    }
+}
+
+fn current_theme(s: AppState) -> hero.theme.Theme {
+    let app = if s.dark { hero.theme.Appearance.Dark } else { hero.theme.Appearance.Light }
+    hero.theme.Theme.skin(app, preset_at(s.preset_idx))
+}
+
+fn parse_u64_safe(s: str) -> u64 {
+    try { std.text.parse_u64(s.trim())? } catch { _ => 0u64 }
+}
+
+fn count_words(text: str) -> u64 {
+    let n: u64 = 0
+    let in_word = false
+    for i in 0..text.len() {
+        let b = text.byte(i)
+        let ws = b == 32u8 || b == 9u8 || b == 10u8 || b == 13u8
+        if ws {
+            in_word = false
+        } else if !in_word {
+            in_word = true
+            n = n + 1
+        }
+    }
+    n
+}
+
+fn db_err_msg(e: caliblood.calibredb.DbError) -> str {
+    match e {
+        .SqlFailed { msg } => msg.clone(),
+        .Io { msg } => msg.clone(),
+        .NotFound { msg } => msg.clone(),
+        .BadArg { msg } => msg.clone(),
+    }
+}
+
+fn load_library_books(lib_path: str) -> Vec<BookRow> needs { std.sys.Fs } fails { caliblood.calibredb.DbError } {
+    let sql = "SELECT b.id, COALESCE(b.title,''), COALESCE(b.author_sort,''), COALESCE(b.path,''), COALESCE((SELECT GROUP_CONCAT(d.format, ',') FROM data d WHERE d.book = b.id),''), COALESCE((SELECT s.name FROM books_series_link bsl JOIN series s ON s.id = bsl.series WHERE bsl.book = b.id LIMIT 1),''), COALESCE((SELECT p.name FROM books_publishers_link bpl JOIN publishers p ON p.id = bpl.publisher WHERE bpl.book = b.id LIMIT 1),''), COALESCE((SELECT l.lang_code FROM books_languages_link bll JOIN languages l ON l.id = bll.lang_code WHERE bll.book = b.id LIMIT 1),''), COALESCE((SELECT r.rating FROM books_ratings_link brl JOIN ratings r ON r.id = brl.rating WHERE brl.book = b.id LIMIT 1),''), COALESCE(b.pubdate,'') FROM books b ORDER BY b.id DESC LIMIT 200"
+    let rows = caliblood.calibredb.query_rows(lib_path, sql)?
+    let out = Vec.with_capacity<BookRow>(rows.len())
+    for row in rows {
+        if row.len() >= 4 {
+            out.push(BookRow {
+                id: parse_u64_safe(row[0]),
+                title: row[1].clone(),
+                author: row[2].clone(),
+                path: row[3].clone(),
+                formats: if row.len() > 4 { row[4].clone() } else { "" },
+                series: if row.len() > 5 { row[5].clone() } else { "" },
+                publisher: if row.len() > 6 { row[6].clone() } else { "" },
+                language: if row.len() > 7 { row[7].clone() } else { "" },
+                rating: if row.len() > 8 { row[8].clone() } else { "" },
+                pubdate: if row.len() > 9 { row[9].clone() } else { "" },
+            })
+        }
+    }
+    out
+}
+
+fn find_book_file(lib_path: str, book_id: u64, rel_dir: str) -> Option<str> needs { std.sys.Fs } {
+    let fmts = try {
+        caliblood.calibredb.cmd_list_formats(lib_path, book_id)?
+    } catch {
+        _ => return .None
+    }
+    let preferred = ["EPUB", "KFX", "AZW3", "MOBI", "FB2", "CBZ"]
+    for pref in preferred {
+        for row in fmts {
+            if row.len() >= 2 && std.text.ascii_upper_str(row[0]) == pref {
+                let ext = std.text.ascii_lower_str(row[0])
+                let rel = "$rel_dir/${row[1]}.$ext"
+                return .Some(caliblood.calibredb.join_lib_path(lib_path, rel))
+            }
+        }
+    }
+    if fmts.len() > 0 && fmts[0].len() >= 2 {
+        let ext = std.text.ascii_lower_str(fmts[0][0])
+        let rel = "$rel_dir/${fmts[0][1]}.$ext"
+        return .Some(caliblood.calibredb.join_lib_path(lib_path, rel))
+    }
+    .None
+}
+
+fn open_book_view(path: str) -> OpenBookView needs { std.sys.Fs } fails { caliblood.engine.EngineError } {
+    let book = caliblood.engine.Book.open(path)?
+    let count = book.chapter_count()
+    let chapters = Vec.with_capacity<str>(count)
+    let titles = Vec.with_capacity<str>(count)
+    let words: u64 = 0
+    for i in 0..count {
+        let txt = try { book.chapter_text(i)? } catch { _ => "" }
+        words = words + count_words(txt)
+        chapters.push(txt)
+        titles.push(book.chapter_title(i))
+    }
+    OpenBookView {
+        title: book.title(),
+        authors: std.text.join(book.authors(), ", "),
+        format: book.format_name(),
+        path: path.clone(),
+        chapters,
+        chapter_titles: titles,
+        chapter_idx: 0u64,
+        word_count: words,
+    }
+}
+
+fn row_matches(row: BookRow, q_low: str) -> bool {
+    if q_low.is_empty() { return true }
+    std.text.ascii_lower_str(row.title).contains(q_low)
+        || std.text.ascii_lower_str(row.author).contains(q_low)
+        || std.text.ascii_lower_str(row.formats).contains(q_low)
+        || std.text.ascii_lower_str(row.series).contains(q_low)
+}
+
+fn draw_topbar(s: AppState, mut v: ui.View<Msg>, t: hero.theme.Theme) {
+    let bar_st = v.style(ui.Style {
+        bg: .Some(hero.ink(t.surface)),
+        border: .Some(hero.ink(t.border)),
+        border_w: 1.0,
+    })
+    v.row("topbar", ui.Box {
+        w: .Fill,
+        h: .Hug,
+        gap: 12.0,
+        pad: ui.Insets.xy(16.0, 10.0),
+        align: .Center,
+        style: bar_st,
+    }) { mut v =>
+        v.row("brand", ui.Box { w: .Hug, gap: 8.0, align: .Center }) { mut v =>
+            hero.heading(mut v, "title", "caliblood", t, .H4)
+            hero.chip(mut v, "count", "${s.books.len()} books", t, hero.Chip { color: .Accent, variant: .Soft, size: .Sm })
+        }
+        v.row("lib-bar", ui.Box { w: .Fill, gap: 8.0, align: .Center }) { mut v =>
+            hero.input(mut v, "lib-path", "Calibre library folder path...", s.lib_path, t, hero.Input {
+                size: .Sm,
+                width: .Fill,
+                icon: .Some(.Folder),
+            }, { move val => Msg.SetLibPath { value: move val } })
+            hero.button(mut v, "load-lib", "Load Library", t, hero.Button {
+                size: .Sm,
+                variant: .Primary,
+                radius: .Md,
+            }, Msg.LoadLibrary)
+        }
+        v.row("theme-actions", ui.Box { w: .Hug, gap: 8.0, align: .Center }) { mut v =>
+            hero.button(mut v, "preset", preset_label(s.preset_idx), t, hero.Button {
+                size: .Sm,
+                variant: .Secondary,
+                radius: .Md,
+            }, Msg.NextPreset)
+            hero.button(mut v, "mode", if s.dark { "Light" } else { "Dark" }, t, hero.Button {
+                size: .Sm,
+                variant: .Outline,
+                radius: .Md,
+            }, Msg.ToggleTheme)
+        }
+    }
+}
+
+fn draw_sidebar(s: AppState, mut v: ui.View<Msg>, t: hero.theme.Theme) {
+    let q_low = std.text.ascii_lower_str(s.search.trim())
+    let panel_st = v.style(ui.Style {
+        bg: .Some(hero.ink(t.surface)),
+        border: .Some(hero.ink(t.border)),
+        border_w: 1.0,
+        radius: t.radius * 2.0,
+    })
+    v.col("sidebar", ui.Box {
+        w: .Fixed(300.0),
+        h: .Fill,
+        gap: 10.0,
+        pad: ui.Insets.all(12.0),
+        style: panel_st,
+    }) { mut v =>
+        hero.heading(mut v, "lib-heading", "Library", t, .H5)
+        hero.search_field(mut v, "search", "Filter title, author, format...", s.search, t, hero.Input {
+            size: .Sm,
+            width: .Fill,
+        }, { move val => Msg.SetSearch { value: move val } })
+        v.row("direct-open", ui.Box { w: .Fill, gap: 6.0, align: .Center }) { mut v =>
+            hero.input(mut v, "file-path", "Open ebook file path...", s.file_path, t, hero.Input {
+                size: .Sm,
+                width: .Fill,
+            }, { move val => Msg.SetFilePath { value: move val } })
+            hero.button(mut v, "open-file", "Open", t, hero.Button {
+                size: .Sm,
+                variant: .Secondary,
+                radius: .Md,
+            }, Msg.OpenDirectFile)
+        }
+        v.scroll("book-list", ui.Box { w: .Fill, h: .Fill, gap: 6.0 }) { mut v =>
+            let shown: u64 = 0
+            for i in 0..s.books.len() {
+                let row = s.books[i]
+                if !row_matches(row, q_low) { continue }
+                shown = shown + 1
+                let is_sel = match s.selected_idx {
+                    .Some(sel) => sel == i,
+                    .None => false,
+                }
+                let bg = if is_sel { t.soft(.Accent, false) } else { t.surface_secondary }
+                let border_c = if is_sel { t.accent } else { t.border }
+                let item_st = v.style(ui.Style {
+                    bg: .Some(hero.ink(bg)),
+                    hover_bg: .Some(hero.ink(t.soft(.Accent, true))),
+                    border: .Some(hero.ink(border_c)),
+                    border_w: 1.0,
+                    radius: t.radius * 1.5,
+                })
+                v.col_ix(i, ui.Box {
+                    w: .Fill,
+                    h: .Hug,
+                    gap: 4.0,
+                    pad: ui.Insets.xy(10.0, 8.0),
+                    style: item_st,
+                }) { mut v =>
+                    v.on_click(Msg.SelectBook { idx: i })
+                    hero.text(mut v, "title", row.title, t, hero.Text {
+                        size: t.font_sm,
+                        face: ui.FACE_MEDIUM,
+                        width: .Fill,
+                    })
+                    if !row.author.is_empty() {
+                        hero.text(mut v, "author", row.author, t, hero.Text {
+                            size: t.font_xs,
+                            muted: true,
+                            width: .Fill,
+                        })
+                    }
+                    if !row.formats.is_empty() {
+                        v.row("fmt-row", ui.Box { w: .Hug, gap: 4.0 }) { mut v =>
+                            hero.chip(mut v, "fmts", row.formats, t, hero.Chip { size: .Sm, variant: .Secondary })
+                        }
+                    }
+                }
+            }
+            if shown == 0 {
+                hero.empty_state(mut v, "empty-lib", t, hero.EmptyState {
+                    title: if s.books.len() == 0 { "No library loaded" } else { "No matching books" },
+                    description: if s.books.len() == 0 { "Enter a Calibre library path above and click Load Library, or open a book file directly." } else { "Try a different filter query." },
+                    icon: .Some(.BookOpen),
+                }) { mut _v => () }
+            }
+        }
+    }
+}
+
+fn draw_reader(s: AppState, mut v: ui.View<Msg>, t: hero.theme.Theme) {
+    let panel_st = v.style(ui.Style {
+        bg: .Some(hero.ink(t.surface)),
+        border: .Some(hero.ink(t.border)),
+        border_w: 1.0,
+        radius: t.radius * 2.0,
+    })
+    v.col("reader", ui.Box {
+        w: .Fill,
+        h: .Fill,
+        gap: 12.0,
+        pad: ui.Insets.all(16.0),
+        style: panel_st,
+    }) { mut v =>
+        match s.open_book {
+            .None => {
+                hero.empty_state(mut v, "empty-reader", t, hero.EmptyState {
+                    title: "Ready to read",
+                    description: "Select a book from your library and click Open Book, or paste an EPUB/KFX/AZW3/MOBI/FB2/CBZ path on the left.",
+                    icon: .Some(.BookOpen),
+                }) { mut _v => () }
+            }
+            .Some(b) => {
+                let total = b.chapters.len()
+                let ch_title = if b.chapter_idx < b.chapter_titles.len() { b.chapter_titles[b.chapter_idx] } else { "Chapter ${b.chapter_idx + 1}" }
+                v.row("reader-head", ui.Box { w: .Fill, h: .Hug, gap: 10.0, align: .Center }) { mut v =>
+                    v.col("book-heading", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
+                        hero.heading(mut v, "book-title", b.title, t, .H4)
+                        hero.text(mut v, "ch-subtitle", ch_title, t, hero.Text { size: t.font_xs, muted: true })
+                    }
+                    hero.chip(mut v, "fmt-chip", std.text.ascii_upper_str(b.format), t, hero.Chip { color: .Accent, variant: .Soft, size: .Sm })
+                    hero.button(mut v, "toc-toggle", if s.show_chapters { "Hide TOC" } else { "TOC" }, t, hero.Button {
+                        size: .Sm,
+                        variant: .Secondary,
+                        radius: .Md,
+                    }, Msg.ToggleChapters)
+                    hero.button(mut v, "prev-ch", "Prev", t, hero.Button {
+                        size: .Sm,
+                        variant: .Outline,
+                        radius: .Md,
+                        disabled: b.chapter_idx == 0,
+                    }, Msg.PrevChapter)
+                    hero.text(mut v, "ch-pos", if total == 0 { "0 / 0" } else { "${b.chapter_idx + 1} / $total" }, t, hero.Text { size: t.font_xs, muted: true })
+                    hero.button(mut v, "next-ch", "Next", t, hero.Button {
+                        size: .Sm,
+                        variant: .Outline,
+                        radius: .Md,
+                        disabled: total == 0 || b.chapter_idx + 1 >= total,
+                    }, Msg.NextChapter)
+                }
+                if s.show_chapters && total > 0 {
+                    v.scroll("toc-list", ui.Box { w: .Fill, h: .Fixed(140.0), gap: 4.0, pad: ui.Insets.all(8.0) }) { mut v =>
+                        for ci in 0..total {
+                            let label = if ci < b.chapter_titles.len() && !b.chapter_titles[ci].is_empty() {
+                                b.chapter_titles[ci]
+                            } else {
+                                "Chapter ${ci + 1}"
+                            }
+                            let active = ci == b.chapter_idx
+                            hero.button(mut v, "toc-$ci", label, t, hero.Button {
+                                size: .Sm,
+                                variant: if active { .Primary } else { .Ghost },
+                                radius: .Md,
+                                full_width: true,
+                            }, Msg.SelectChapter { idx: ci })
+                        }
+                    }
+                }
+                let body_text = if b.chapter_idx < b.chapters.len() { b.chapters[b.chapter_idx] } else { "" }
+                v.scroll("chapter-scroll", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.xy(8.0, 4.0) }) { mut v =>
+                    hero.text(mut v, "chapter-body", if body_text.is_empty() { "(Empty chapter)" } else { body_text }, t, hero.Text {
+                        size: t.font_md,
+                        width: .Fill,
+                    })
+                }
+            }
+        }
+    }
+}
+
+fn draw_inspector(s: AppState, mut v: ui.View<Msg>, t: hero.theme.Theme) {
+    v.col("inspector", ui.Box {
+        w: .Fixed(280.0),
+        h: .Fill,
+        gap: 12.0,
+    }) { mut v =>
+        hero.card(mut v, "meta-card", t, hero.Card { padding: 14.0, gap: 10.0 }) { mut v =>
+            hero.card_header(mut v) { mut v =>
+                hero.card_title(mut v, "Metadata", t)
+                hero.card_description(mut v, "Selected book details", t)
+            }
+            hero.card_content(mut v) { mut v =>
+                match s.selected_idx {
+                    .Some(idx) => {
+                        if idx < s.books.len() {
+                            let row = s.books[idx]
+                            hero.text(mut v, "m-title", row.title, t, hero.Text { size: t.font_sm, face: ui.FACE_SEMIBOLD, width: .Fill })
+                            if !row.author.is_empty() {
+                                hero.text(mut v, "m-author", "Author: ${row.author}", t, hero.Text { size: t.font_xs, muted: true, width: .Fill })
+                            }
+                            if !row.series.is_empty() {
+                                hero.text(mut v, "m-series", "Series: ${row.series}", t, hero.Text { size: t.font_xs, muted: true, width: .Fill })
+                            }
+                            if !row.publisher.is_empty() {
+                                hero.text(mut v, "m-pub", "Publisher: ${row.publisher}", t, hero.Text { size: t.font_xs, muted: true, width: .Fill })
+                            }
+                            if !row.language.is_empty() {
+                                hero.text(mut v, "m-lang", "Language: ${row.language}", t, hero.Text { size: t.font_xs, muted: true, width: .Fill })
+                            }
+                            if !row.rating.is_empty() {
+                                hero.text(mut v, "m-rating", "Rating: ${row.rating}", t, hero.Text { size: t.font_xs, muted: true, width: .Fill })
+                            }
+                            if !row.formats.is_empty() {
+                                hero.chip(mut v, "m-fmt", row.formats, t, hero.Chip { color: .Success, variant: .Soft, size: .Sm })
+                            }
+                            hero.button(mut v, "open-selected", "Open Book", t, hero.Button {
+                                size: .Md,
+                                variant: .Primary,
+                                radius: .Md,
+                                full_width: true,
+                            }, Msg.OpenSelectedBook)
+                        }
+                    }
+                    .None => {
+                        hero.text(mut v, "no-sel", "Select a book from the list to inspect its metadata.", t, hero.Text {
+                            size: t.font_xs,
+                            muted: true,
+                            width: .Fill,
+                        })
+                    }
+                }
+            }
+        }
+        match s.open_book {
+            .Some(b) => {
+                hero.card(mut v, "stats-card", t, hero.Card { padding: 14.0, gap: 8.0, level: .Secondary }) { mut v =>
+                    hero.card_header(mut v) { mut v =>
+                        hero.card_title(mut v, "Reader Stats", t)
+                    }
+                    hero.card_content(mut v) { mut v =>
+                        hero.text(mut v, "st-fmt", "Format: ${std.text.ascii_upper_str(b.format)}", t, hero.Text { size: t.font_xs, muted: true })
+                        hero.text(mut v, "st-ch", "Chapters: ${b.chapters.len()}", t, hero.Text { size: t.font_xs, muted: true })
+                        hero.text(mut v, "st-words", "Words: ${b.word_count}", t, hero.Text { size: t.font_xs, muted: true })
+                        hero.code(mut v, "st-path", b.path, t)
+                    }
+                }
+            }
+            .None => {}
+        }
+    }
+}
+
+pub fn draw(s: AppState, mut v: ui.View<Msg>) {
+    let t = current_theme(s)
+    let page_st = v.style(ui.Style { bg: .Some(hero.ink(t.background)) })
+    v.col("root", ui.Box { w: .Fill, h: .Fill, gap: 0.0, style: page_st }) { mut v =>
+        draw_topbar(s, mut v, t)
+        v.row("workspace", ui.Box { w: .Fill, h: .Fill, gap: 12.0, pad: ui.Insets.all(12.0) }) { mut v =>
+            draw_sidebar(s, mut v, t)
+            draw_reader(s, mut v, t)
+            draw_inspector(s, mut v, t)
+        }
+        if !s.status.is_empty() {
+            v.row("status-wrap", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.xy(12.0, 8.0) }) { mut v =>
+                hero.alert(mut v, "status-alert", t, hero.Alert {
+                    title: if s.is_error { "Error" } else { "Status" },
+                    description: s.status.clone(),
+                    color: if s.is_error { .Danger } else { .Success },
+                }, .Some(Msg.DismissAlert))
+            }
+        }
+    }
+}
+
+fn on(mut s: AppState, move msg: Msg, mut _cmds: ui.Cmds<Msg>) needs { std.sys.Fs } {
+    match move msg {
+        Msg.ToggleTheme => { s.dark = !s.dark }
+        Msg.NextPreset => { s.preset_idx = (s.preset_idx + 1u64) % 7u64 }
+        Msg.SetLibPath { value } => { s.lib_path = move value }
+        Msg.SetSearch { value } => { s.search = move value }
+        Msg.SetFilePath { value } => { s.file_path = move value }
+        Msg.DismissAlert => {
+            s.status = ""
+            s.is_error = false
+        }
+        Msg.ToggleChapters => { s.show_chapters = !s.show_chapters }
+        Msg.LoadLibrary => {
+            let path = s.lib_path.trim().clone()
+            if path.is_empty() {
+                s.status = "Enter a Calibre library directory path first."
+                s.is_error = true
+                return ()
+            }
+            let res: Result<Vec<BookRow>, str> = try { Result.Ok(load_library_books(path)?) } catch { e => Result.Err(db_err_msg(e)) }
+            match move res {
+                Result.Ok(rows) => {
+                    let count = rows.len()
+                    s.books = move rows
+                    s.selected_idx = if count > 0 { .Some(0u64) } else { .None }
+                    s.status = "Loaded $count book(s) from $path"
+                    s.is_error = false
+                }
+                Result.Err(err) => {
+                    s.status = "Failed to load library: $err"
+                    s.is_error = true
+                }
+            }
+        }
+        Msg.SelectBook { idx } => {
+            if idx < s.books.len() {
+                s.selected_idx = .Some(idx)
+            }
+        }
+        Msg.OpenSelectedBook => {
+            let idx = match s.selected_idx {
+                .Some(i) => i,
+                .None => {
+                    s.status = "No book selected."
+                    s.is_error = true
+                    return ()
+                }
+            }
+            if idx >= s.books.len() { return () }
+            let row = s.books[idx]
+            match find_book_file(s.lib_path.trim(), row.id, row.path) {
+                .None => {
+                    s.status = "No supported format file found for '${row.title}'."
+                    s.is_error = true
+                }
+                .Some(full_path) => {
+            let res: Result<OpenBookView, str> = try { Result.Ok(open_book_view(full_path)?) } catch { _ => Result.Err("failed to open $full_path") }
+            match move res {
+                        Result.Ok(view) => {
+                            s.status = "Opened '${view.title}' (${view.chapters.len()} chapters)"
+                            s.is_error = false
+                            s.open_book = .Some(move view)
+                            s.show_chapters = false
+                        }
+                        Result.Err(err) => {
+                            s.status = err
+                            s.is_error = true
+                        }
+                    }
+                }
+            }
+        }
+        Msg.OpenDirectFile => {
+            let path = s.file_path.trim().clone()
+            if path.is_empty() {
+                s.status = "Enter an ebook file path first."
+                s.is_error = true
+                return ()
+            }
+            let res: Result<OpenBookView, str> = try { Result.Ok(open_book_view(path)?) } catch { _ => Result.Err("failed to open $path") }
+            match move res {
+                Result.Ok(view) => {
+                    s.status = "Opened '${view.title}' (${view.chapters.len()} chapters)"
+                    s.is_error = false
+                    s.open_book = .Some(move view)
+                    s.show_chapters = false
+                }
+                Result.Err(err) => {
+                    s.status = err
+                    s.is_error = true
+                }
+            }
+        }
+        Msg.SelectChapter { idx } => {
+            match move s.open_book {
+                .Some(b) => {
+                    let nb = b
+                    if idx < nb.chapters.len() {
+                        nb.chapter_idx = idx
+                    }
+                    s.open_book = .Some(move nb)
+                }
+                .None => { s.open_book = .None }
+            }
+        }
+        Msg.PrevChapter => {
+            match move s.open_book {
+                .Some(b) => {
+                    let nb = b
+                    if nb.chapter_idx > 0 { nb.chapter_idx = nb.chapter_idx - 1u64 }
+                    s.open_book = .Some(move nb)
+                }
+                .None => { s.open_book = .None }
+            }
+        }
+        Msg.NextChapter => {
+            match move s.open_book {
+                .Some(b) => {
+                    let nb = b
+                    if nb.chapter_idx + 1u64 < nb.chapters.len() { nb.chapter_idx = nb.chapter_idx + 1u64 }
+                    s.open_book = .Some(move nb)
+                }
+                .None => { s.open_book = .None }
+            }
+        }
+    }
+}
+
+fn init_state() -> AppState needs { std.sys.Env, std.sys.Fs } {
+    let lib = caliblood.calibredb.default_library_path()
+    let s = AppState { lib_path: lib.clone() }
+    let res: Result<Vec<BookRow>, str> = try { Result.Ok(load_library_books(lib)?) } catch { e => Result.Err(db_err_msg(e)) }
+    match move res {
+        Result.Ok(rows) => {
+            let count = rows.len()
+            s.books = move rows
+            if count > 0 { s.selected_idx = .Some(0u64) }
+            s.status = "Loaded $count book(s)"
+        }
+        Result.Err(_) => {}
+    }
+    move s
+}
+
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Env } {
+    provide { ui.WindowHost } {
+        let initial = init_state()
+        ui.app.run("caliblood", 1280.0, 800.0, move initial, draw, { mut s, move msg, mut cmds =>
+            on(mut s, move msg, mut cmds)
+        })
+    }
+}

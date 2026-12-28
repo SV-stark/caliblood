@@ -2,5 +2,20 @@ Package {
     name: "caliblood"
     version: "0.8.0"
     entry: "caliblood.main"
-    deps: [Dep { name: "bsqlite", source: .Blood, caps: [.Clock, .Fs, .Stdio] }, Dep { name: "zip", source: .Blood }, Dep { name: "xml", source: .Blood }, Dep { name: "html", source: .Blood }, Dep { name: "regex", source: .Blood }, Dep { name: "fuzzy", source: .Blood }, Dep { name: "image", source: .Blood }, Dep { name: "md", source: .Blood }]
+    deps: [
+        Dep { name: "bsqlite", source: .Blood, caps: [.Clock, .Fs, .Stdio] }
+        Dep { name: "zip", source: .Blood }
+        Dep { name: "xml", source: .Blood }
+        Dep { name: "html", source: .Blood }
+        Dep { name: "regex", source: .Blood }
+        Dep { name: "fuzzy", source: .Blood }
+        Dep { name: "image", source: .Blood }
+        Dep { name: "md", source: .Blood }
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
+        Dep { name: "ui.app", source: .Blood, allow_ffi: true }
+        Dep { name: "motion", source: .Blood }
+        Dep { name: "hero.core", source: .Git { url: "https://github.com/Porabuild/BloodHeroUI.git", tag: "v0.2.0", path: "packages/core" } }
+        Dep { name: "hero.theme", source: .Git { url: "https://github.com/Porabuild/BloodHeroUI.git", tag: "v0.2.0", path: "packages/theme" } }
+        Dep { name: "hero", source: .Git { url: "https://github.com/Porabuild/BloodHeroUI.git", tag: "v0.2.0", path: "packages/components" } }
+    ]
 }
