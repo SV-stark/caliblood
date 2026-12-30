@@ -2,6 +2,22 @@
 
 All notable changes to **`caliblood`** will be documented in this file.
 
+## [Unreleased] - 2026-12-31
+
+### Changed
+- **Blood `0.0.28` migration** — updated all 21 first-party Blood packages in `package.lock` from `v0.0.25` to `v0.0.28` (`c3b7430d145e`), added `.Random` capability for `bsqlite` in `package.blood` and `gui/package.blood`, and added `.Scheduler` to `caliblood` caps in `gui/package.blood`.
+- **`poraui` desktop GUI (`gui.blood`, `package.blood`)** — migrated from `BloodHeroUI` `v0.2.0` (`hero.*`, Blood `0.0.25`) to `poraui.core`, `poraui.theme`, and `poraui` pinned to `BloodHeroUI` `main` (`4c28f6d08672aa51364bc53a57b7f9b9f0a903b7`, Blood `0.0.28`), fixed ownership settling `.clone()` calls for interpolated string branches, and rebuilt `caliblood-gui.exe`.
+- **Native HTTP/TLS + structured logging (`fetch_meta.blood`, `main.blood`, `workspace.blood`)** — replaced the `curl` subprocess with `http.execute_with_redirects` + `filter_status_ok()` over `http.Client`, wired `tls.awslc.Sys`/`tls.awslc.Live` + `http.DnsLookup` + `http.ClientFetch` + `log.Stderr` in `main()`, replaced `Stdio.eprintln` calls with `std.Log.debug`/`std.Log.warn`, and added transitive `Grant` entries for `http -> schedule` and `http -> tls.io`.
+- **CSV/TSV catalog export (`calibredb.blood`)** — switched `cmd_catalog` CSV output to Blood's `csv.write_field` (`csv.Options.rfc4180()`) and added `tsv` export support (`csv.Options.tsv()`).
+
+### Added
+- **Pure-Blood PDF support via [`SV-stark/pageblood`](https://github.com/SV-stark/pageblood) (`engine.blood`, `package.blood`)** — added `Format.Pdf`, `PdfBook`, and `BookInner.Pdf` backed by zero-FFI `pageblood` (`b63f8093b45f0658574c417ad9edb13bc4b8aea8`, `41` verified deps), enabling `%PDF-` detection, page refs, outline TOC extraction, and clean dehyphenated text extraction across the unified `Book` API.
+- **Platform utilities (`platform.blood`)** — integrated `walk` (`discover_ebooks`, including `.pdf`), `watch` (`wait_for_library_change`), `config` + `toml` (`load_app_config` / `parse_config_toml` with `std.Redacted<str>` for API keys), and `cache` (`TextCache` over `cache.Lru<str, str>`).
+- **Property-based fuzz tests (`verify_tests.blood`)** — added 6 `verify.property` tests covering `cfi` round-trip/fuzz, `search_query`, `mobi`, `kfx`, `fb2`, and `pageblood` PDF parsing (total suite now **51/51 passing**).
+
+### Known Issues
+- **`ui.desktop` on Windows MSVC** — omitted because Blood `0.0.28`'s `ui.desktop` (`win/desktop_win.c`) fails native linking on MSVC x86 targets (`inline assembly keyword __asm__ is not allowed on MSVC x86 targets`).
+
 ## [0.8.0] - 2026-12-27
 
 ### Changed

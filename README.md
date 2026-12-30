@@ -9,9 +9,9 @@
 <p align="center">
   <a href="https://github.com/SV-stark/caliblood/releases"><img src="https://img.shields.io/github/v/release/SV-stark/caliblood?style=flat&colorA=111111&colorB=c41224&label=release" alt="Release"></a>
   <a href="https://github.com/SV-stark/caliblood/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/SV-stark/caliblood/ci.yml?style=flat&colorA=111111&colorB=c41224&label=CI" alt="CI"></a>
-  <a href="https://github.com/anomalyco/blood"><img src="https://img.shields.io/badge/Blood-0.0.25+-c41224?style=flat&colorA=111111&colorB=c41224" alt="Blood 0.0.25+"></a>
+  <a href="https://github.com/anomalyco/blood"><img src="https://img.shields.io/badge/Blood-0.0.28+-c41224?style=flat&colorA=111111&colorB=c41224" alt="Blood 0.0.28+"></a>
   <a href="#capabilities"><img src="https://img.shields.io/badge/SQLite-embedded_bsqlite-c41224?style=flat&colorA=111111&colorB=c41224" alt="Embedded SQLite"></a>
-  <a href="#development"><img src="https://img.shields.io/badge/tests-35%2F35_passing-c41224?style=flat&colorA=111111&colorB=c41224" alt="Tests 35/35 passing"></a>
+  <a href="#development"><img src="https://img.shields.io/badge/tests-51%2F51_passing-c41224?style=flat&colorA=111111&colorB=c41224" alt="Tests 51/51 passing"></a>
   <a href="#install"><img src="https://img.shields.io/badge/platforms-win_%7C_linux_%7C_macOS-c41224?style=flat&colorA=111111&colorB=c41224" alt="Platforms"></a>
   <a href="#license"><img src="https://img.shields.io/badge/license-MIT-111111?style=flat&colorA=111111&colorB=c41224" alt="MIT License"></a>
 </p>
@@ -203,7 +203,9 @@ Release benchmark against `ebook-rs` `0.23.1` on *Alice in Wonderland* EPUB3 (`9
 | `search_query.blood` | Calibre search query tokenizer/parser and SQLite `WHERE`-clause translator (boolean logic, field ops, custom columns) |
 | `api.blood` | JSON serializers (`meta`, `toc`, `chapter`, `search`) and case-insensitive full-text search |
 | `reader_ext.blood` | EPUB validator, HTML/XHTML sanitizer, analytics, Kindle locations, CFIs, FNV-1a fingerprint, and RAG chunker |
-| `calibredb.blood` | Calibre `metadata.db` CLI operations on embedded `bsqlite`, safe backups/restore, catalog generation, and FTS5 index/search |
+| `calibredb.blood` | Calibre `metadata.db` CLI operations on embedded `bsqlite`, safe backups/restore, `csv` catalog export (CSV/TSV/JSON/BibTeX), and FTS5 index/search |
+| `platform.blood` | Blood `0.0.28` platform helpers: `walk` ebook discovery, `watch` library change waiter, `config`/`toml` layered config loader (`std.Redacted`), and `cache.Lru` `TextCache` |
+| `verify_tests.blood` | Property-based parser fuzz tests powered by `verify` (`cfi`, `search_query`, `mobi`, `kfx`, `fb2`, and `pageblood` PDF) |
 | `main.blood` | Unified CLI entrypoint, argument normalization, per-command help, and `inspect` |
 
 </details>
@@ -220,16 +222,16 @@ Release benchmark against `ebook-rs` `0.23.1` on *Alice in Wonderland* EPUB3 (`9
 
 ## Development
 
-Requires **Blood `0.0.25`+** and **LLVM `18`+** (`clang`, `lld-link`, `LLVM-C.dll`; Linux needs Clang `16`+). No external `sqlite3` binary is required — `metadata.db` access is compiled in via the pure-Blood `bsqlite` package.
+Requires **Blood `0.0.28`+** and **LLVM `18`+** (`clang`, `lld-link`, `LLVM-C.dll`; Linux needs Clang `16`+). No external `sqlite3` binary is required — `metadata.db` access is compiled in via the pure-Blood `bsqlite` package, PDF parsing/text extraction uses pure-Blood [`pageblood`](https://github.com/SV-stark/pageblood), and the desktop GUI uses `poraui` (`BloodHeroUI` `main` targeting Blood `0.0.28`).
 
 ```powershell
-blood check
-blood test
+blood check --offline
+blood test --offline
 blood build --release -o caliblood.exe
-blood build caliblood.gui.main -o caliblood-gui.exe
+blood build caliblood.gui.main -o caliblood-gui.exe --offline
 ```
 
-The test suite (**`35/35` passing**) covers ZIP, XML, EPUB 2/3, conversions, KFX/Ion 1.0 roundtrips, PalmDOC LZ77 compress/decompress & MOBI writer roundtrips, `search_query`, `api` JSON escaping & search, HTML sanitization, analytics, RAG chunking, malformed-input handling (truncated ZIP/PDB/KFX & XML entities), and `calibredb`.
+The test suite (**`51/51` passing**) covers ZIP, XML, EPUB 2/3, PDF (`pageblood`), conversions, KFX/Ion 1.0 roundtrips, PalmDOC LZ77 compress/decompress & MOBI writer roundtrips, `search_query`, `api` JSON escaping & search, HTML sanitization, analytics, RAG chunking, `platform` (`cache`/`toml`/ebook discovery), `verify` property-based fuzz tests, malformed-input handling (truncated ZIP/PDB/KFX & XML entities), and `calibredb`.
 
 ---
 

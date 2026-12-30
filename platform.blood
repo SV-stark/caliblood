@@ -1,0 +1,228 @@
+/// Shared Blood 0.0.28 platform utilities for caliblood:
+/// - `walk`: fast recursive ebook discovery
+/// - `watch`: live library folder watching helper
+/// - `config` / `toml`: `.env` + TOML configuration loader
+/// - `cache`: bounded LRU cache for parsed chapters & metadata lookups
+namespace caliblood.platform
+
+// ---------------------------------------------------------------------------
+// 1. Recursive ebook discovery (`walk`)
+// ---------------------------------------------------------------------------
+
+pub fn is_supported_ebook_path(path: str) -> bool {
+    let low = std.text.ascii_lower_str(path)
+    low.ends_with(".epub")
+        || low.ends_with(".kfx")
+        || low.ends_with(".azw3")
+        || low.ends_with(".mobi")
+        || low.ends_with(".fb2")
+        || low.ends_with(".cbz")
+        || low.ends_with(".pdf")
+}
+
+/// Recursively walks `root` (respecting `.gitignore` unless `include_hidden` is set)
+/// and returns all supported ebook file paths.
+pub fn discover_ebooks(root: str, include_hidden: bool = false) -> Vec<str> needs { std.sys.Fs } {
+    let roots = [root.clone()]
+    let opts = walk.Options.from_strs(roots)
+    opts.hidden = include_hidden
+    opts.no_ignore = include_hidden
+    let w = walk.Walk.new(move opts)
+    let found = Vec.new<str>()
+    loop {
+        match w.next() {
+            .Some(entry) => {
+                if entry.kind is .File {
+                    let p = entry.path.to_str_lossy()
+                    if is_supported_ebook_path(p) {
+                        found.push(move p)
+                    }
+                }
+            }
+            .None => break,
+        }
+    }
+    found
+}
+
+// ---------------------------------------------------------------------------
+// 2. Live library watcher helper (`watch`)
+// ---------------------------------------------------------------------------
+
+/// Opens a `watch.Watch` on `lib_path` and checks non-blockingly for any changes.
+/// Returns `true` if at least one change event or overflow occurred within `wait_ms`.
+pub fn wait_for_library_change(lib_path: str, wait_ms: u64) -> bool needs { std.os.Libc, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    let cfg = watch.Config.new()
+    let w = watch.Watch.open(move cfg)?
+    defer watch.Watch.close(move w)
+    if w.attach(lib_path) is .None {
+        return false
+    }
+    let batch = Vec.new<watch.Event>()
+    let over = Vec.new<watch.Overflow>()
+    let n = w.next_batch(mut batch, wait_ms)?
+    let ov = w.take_overflow(mut over)
+    n > 0u64 || ov > 0u64
+}
+
+// ---------------------------------------------------------------------------
+// 3. Configuration loader (`config` + `toml`)
+// ---------------------------------------------------------------------------
+
+pub struct AppConfig {
+    pub library_path: str = ""
+    pub dark_mode: bool = true
+    pub preset_idx: u64 = 6u64
+    pub log_level: str = "warn"
+    pub google_books_key: std.Redacted<str> = std.Redacted.new("")
+}
+
+/// Loads `AppConfig` from an optional `.env` file, an optional TOML config file,
+/// and `CALIBRE_*` / `CALIBLOOD_*` environment variables (env wins over TOML over `.env`).
+pub fn load_app_config(toml_path: str, dotenv_path: str) -> Result<AppConfig, str> needs { std.sys.Fs, std.sys.Env } {
+    let loader = config.Loader.new()
+        .with_dotenv_file(dotenv_path, true)
+        .with_toml_file(toml_path, true)
+        .with_env_keys(["CALIBRE_LIBRARY", "CALIBLOOD_LOG_LEVEL", "CALIBLOOD_GOOGLE_BOOKS_KEY"])
+    let snap = try {
+        config.Loader.finish(move loader)?
+    } catch {
+        e => { return Result.Err(std.text.show(e)) }
+    }
+    let lib: str = ""
+    match config.Snapshot.get_str(snap, "CALIBRE_LIBRARY") {
+        .Some(v) => { lib = v.to_owned() }
+        .None => {
+            match config.Snapshot.get_str(snap, "library_path") {
+                .Some(v) => { lib = v.to_owned() }
+                .None => {}
+            }
+        }
+    }
+    let dark = try {
+        config.Snapshot.get<bool>(snap, "ui.dark_mode")? ?? true
+    } catch {
+        _ => true,
+    }
+    let preset = try {
+        config.Snapshot.get<u64>(snap, "ui.preset_idx")? ?? 6u64
+    } catch {
+        _ => 6u64,
+    }
+    let lvl: str = "warn"
+    match config.Snapshot.get_str(snap, "CALIBLOOD_LOG_LEVEL") {
+        .Some(v) => { lvl = v.to_owned() }
+        .None => {
+            match config.Snapshot.get_str(snap, "log.level") {
+                .Some(v) => { lvl = v.to_owned() }
+                .None => {}
+            }
+        }
+    }
+    let raw_key: str = ""
+    match config.Snapshot.get_str(snap, "CALIBLOOD_GOOGLE_BOOKS_KEY") {
+        .Some(v) => { raw_key = v.to_owned() }
+        .None => {
+            match config.Snapshot.get_str(snap, "metadata.google_books_key") {
+                .Some(v) => { raw_key = v.to_owned() }
+                .None => {}
+            }
+        }
+    }
+    let key = std.Redacted.new(move raw_key)
+    Result.Ok(AppConfig {
+        library_path: move lib,
+        dark_mode: dark,
+        preset_idx: preset,
+        log_level: move lvl,
+        google_books_key: move key,
+    })
+}
+
+/// Validates and parses a TOML string using `toml.parse`, returning an error string if invalid.
+pub fn parse_config_toml(text: str) -> Result<AppConfig, str> {
+    let doc = try {
+        toml.parse(text)?
+    } catch {
+        e => { return Result.Err(std.text.show(e)) }
+    }
+    let lib = doc.get_str("library_path") ?? ""
+    let dark = match doc.get_table("ui") {
+        .Some(tbl) => match tbl.get_bool("dark_mode") { .Some(b) => b, .None => true },
+        .None => true,
+    }
+    let preset: u64 = match doc.get_table("ui") {
+        .Some(tbl) => match tbl.get_int("preset_idx") { .Some(i) => if i >= 0 { i.to_u64() } else { 6u64 }, .None => 6u64 },
+        .None => 6u64,
+    }
+    Result.Ok(AppConfig {
+        library_path: lib,
+        dark_mode: dark,
+        preset_idx: preset,
+    })
+}
+
+// ---------------------------------------------------------------------------
+// 4. Bounded LRU cache (`cache`)
+// ---------------------------------------------------------------------------
+
+pub struct TextCache {
+    inner: cache.Lru<str, str>
+}
+
+pub fn TextCache.new(max_entries: u64) -> TextCache fails { cache.Error } {
+    TextCache { inner: cache.Lru.new<str, str>(max_entries)? }
+}
+
+pub fn TextCache.get(mut c: TextCache, key: str) -> Option<str> {
+    c.inner.get_str(key)
+}
+
+pub fn TextCache.put(mut c: TextCache, key: str, val: str) {
+    let _ = c.inner.put_str(key, val.clone())
+}
+
+pub fn TextCache.len(c: TextCache) -> u64 {
+    c.inner.len()
+}
+
+// ---------------------------------------------------------------------------
+// Unit tests
+// ---------------------------------------------------------------------------
+
+test "platform text cache evicts lru entries" {
+    let c = TextCache.new(2u64)?
+    c.put("a", "alpha")
+    c.put("b", "beta")
+    assert c.get("a") == .Some("alpha")
+    c.put("c", "gamma")
+    assert c.len() == 2u64
+    assert c.get("a") == .Some("alpha")
+    assert c.get("b") == .None
+    assert c.get("c") == .Some("gamma")
+}
+
+test "platform parse_config_toml reads library and ui settings" {
+    let raw = "library_path = \"/books\"\n[ui]\ndark_mode = false\npreset_idx = 2\n"
+    match parse_config_toml(raw) {
+        Result.Ok(cfg) => {
+            assert cfg.library_path == "/books"
+            assert !cfg.dark_mode
+            assert cfg.preset_idx == 2u64
+        }
+        Result.Err(_) => {
+            assert false
+        }
+    }
+}
+
+test "platform is_supported_ebook_path matches known extensions" {
+    assert is_supported_ebook_path("/lib/alice.EPUB")
+    assert is_supported_ebook_path("book.kfx")
+    assert is_supported_ebook_path("book.azw3")
+    assert is_supported_ebook_path("book.mobi")
+    assert is_supported_ebook_path("book.fb2")
+    assert is_supported_ebook_path("comic.cbz")
+    assert is_supported_ebook_path("paper.PDF")
+    assert !is_supported_ebook_path("notes.txt")
+}

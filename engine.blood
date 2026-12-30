@@ -7,6 +7,7 @@ pub enum Format {
     Mobi
     Fb2
     Cbz
+    Pdf
 }
 
 pub enum EngineError {
@@ -16,12 +17,45 @@ pub enum EngineError {
     OutOfRange { index: u64, count: u64 }
 }
 
+pub struct PdfBook {
+    pub doc: pageblood.PdfDoc
+    pub title: str
+    pub page_count: u64
+    pub outlines: Vec<pageblood.OutlineItem>
+}
+
+fn is_pdf_bytes(bytes: [u8]) -> bool {
+    bytes.len >= 5u64
+        && bytes[0] == 37u8
+        && bytes[1] == 80u8
+        && bytes[2] == 68u8
+        && bytes[3] == 70u8
+        && bytes[4] == 45u8
+}
+
+fn pdf_basename(path: str) -> str {
+    let start: u64 = 0u64
+    for i in 0..path.len() {
+        let b = path.byte(i)
+        if b == 47u8 || b == 92u8 {
+            start = i + 1u64
+        }
+    }
+    let name = if start < path.len() { path[start..path.len()].clone() } else { path.clone() }
+    if std.text.ascii_lower_str(name).ends_with(".pdf") && name.len() > 4u64 {
+        name[0..(name.len() - 4u64)].clone()
+    } else {
+        name
+    }
+}
+
 pub enum BookInner {
     Epub { book: caliblood.epub.Epub }
     Kfx { book: caliblood.kfx.KfxBook }
     Mobi { book: caliblood.mobi.MobiBook }
     Fb2 { book: caliblood.fb2.Fb2Book }
     Cbz { book: caliblood.cbz.CbzBook }
+    Pdf { book: PdfBook }
 }
 
 pub struct Book {
@@ -38,12 +72,15 @@ pub fn Format.name(f: Format) -> str {
         Format.Mobi => "mobi",
         Format.Fb2 => "fb2",
         Format.Cbz => "cbz",
+        Format.Pdf => "pdf",
     }
 }
 
 pub fn detect_format(bytes: [u8], path_hint: str) -> Format {
     let low = std.text.ascii_lower_str(path_hint)
-    if caliblood.kfx.is_kfx(bytes) || low.ends_with(".kfx") {
+    if is_pdf_bytes(bytes) || low.ends_with(".pdf") {
+        Format.Pdf
+    } else if caliblood.kfx.is_kfx(bytes) || low.ends_with(".kfx") {
         Format.Kfx
     } else if caliblood.mobi.is_mobi_or_azw3(bytes) || low.ends_with(".azw3") || low.ends_with(".mobi") {
         if low.ends_with(".azw3") { Format.Azw3 } else { Format.Mobi }
@@ -100,6 +137,26 @@ pub fn Book.open_bytes(move raw: Vec<u8>, path_hint: str) -> Book fails { Engine
             }
             Book { format: Format.Cbz, path: path_hint.clone(), inner: BookInner.Cbz { book: cb } }
         }
+        Format.Pdf => {
+            let doc = try {
+                pageblood.load_pdf(move raw)?
+            } catch {
+                e => fail EngineError.Parse { msg: "failed to parse PDF ($path_hint): ${e.msg}" }
+            }
+            let pages = try {
+                pageblood.get_page_refs(doc)?
+            } catch {
+                _ => Vec.new<pageblood.ObjRef>()
+            }
+            let outlines = try {
+                pageblood.get_outlines(doc)?
+            } catch {
+                _ => Vec.new<pageblood.OutlineItem>()
+            }
+            let title = pdf_basename(path_hint)
+            let pb = PdfBook { doc, title, page_count: pages.len(), outlines }
+            Book { format: Format.Pdf, path: path_hint.clone(), inner: BookInner.Pdf { book: pb } }
+        }
         Format.Epub => {
             let eb = try {
                 caliblood.epub.Epub.open(move raw)?
@@ -131,6 +188,7 @@ pub fn Book.title(b: Book) -> str {
         BookInner.Mobi { book } => book.metadata.title.clone(),
         BookInner.Fb2 { book } => book.metadata.title.clone(),
         BookInner.Cbz { book } => book.title.clone(),
+        BookInner.Pdf { book } => book.title.clone(),
     }
 }
 
@@ -141,6 +199,7 @@ pub fn Book.authors(b: Book) -> Vec<str> {
         BookInner.Mobi { book } => book.metadata.creators.clone(),
         BookInner.Fb2 { book } => book.metadata.creators.clone(),
         BookInner.Cbz { .. } => Vec.new<str>(),
+        BookInner.Pdf { .. } => Vec.new<str>(),
     }
 }
 
@@ -151,6 +210,7 @@ pub fn Book.chapter_count(b: Book) -> u64 {
         BookInner.Mobi { .. } => 1,
         BookInner.Fb2 { book } => book.chapters.len(),
         BookInner.Cbz { book } => book.pages.len(),
+        BookInner.Pdf { book } => book.page_count,
     }
 }
 
@@ -161,6 +221,7 @@ pub fn Book.meta_json(b: Book) -> str {
         BookInner.Mobi { book } => caliblood.api.mobi_meta_json(book),
         BookInner.Fb2 { book } => caliblood.fb2.fb2_meta_json(book),
         BookInner.Cbz { book } => caliblood.cbz.cbz_meta_json(book),
+        BookInner.Pdf { book } => "{\"format\":\"pdf\",\"title\":${caliblood.api.json_quote(book.title)},\"pages\":${book.page_count},\"outlines\":${book.outlines.len()}}",
     }
 }
 
@@ -171,6 +232,27 @@ pub fn Book.toc_json(b: Book) -> str {
         BookInner.Mobi { book } => "[{\"index\":0,\"label\":${caliblood.api.json_quote(book.metadata.title)}}]",
         BookInner.Fb2 { book } => caliblood.fb2.fb2_toc_json(book),
         BookInner.Cbz { book } => caliblood.cbz.cbz_toc_json(book),
+        BookInner.Pdf { book } => {
+            if book.outlines.len() > 0u64 {
+                let out = std.bytes.Bytes.new()
+                out.push_byte(91u8)
+                for i in 0..book.outlines.len() {
+                    if i > 0u64 { out.push_byte(44u8) }
+                    out.push_str("{\"index\":$i,\"label\":${caliblood.api.json_quote(book.outlines[i].title)},\"level\":${book.outlines[i].level}}")
+                }
+                out.push_byte(93u8)
+                out.into_str_lossy()
+            } else {
+                let out = std.bytes.Bytes.new()
+                out.push_byte(91u8)
+                for i in 0..book.page_count {
+                    if i > 0u64 { out.push_byte(44u8) }
+                    out.push_str("{\"index\":$i,\"label\":\"Page ${i + 1}\"}")
+                }
+                out.push_byte(93u8)
+                out.into_str_lossy()
+            }
+        }
     }
 }
 
@@ -181,6 +263,7 @@ pub fn Book.chapter_title(b: Book, idx: u64) -> str {
         BookInner.Mobi { book } => book.metadata.title.clone(),
         BookInner.Fb2 { book } => if idx < book.chapters.len() { book.chapters[idx].title.clone() } else { "Chapter ${idx + 1}" },
         BookInner.Cbz { .. } => "Page ${idx + 1}",
+        BookInner.Pdf { .. } => "Page ${idx + 1}",
     }
 }
 
@@ -195,6 +278,11 @@ pub fn Book.chapter_text(b: Book, idx: u64) -> str fails { EngineError } {
         BookInner.Mobi { book } => caliblood.xml.xhtml_to_text(book.html),
         BookInner.Fb2 { book } => book.chapters[idx].text.clone(),
         BookInner.Cbz { book } => "[image: ${book.pages[idx].name}]",
+        BookInner.Pdf { book } => try {
+            pageblood.extract_page_text_clean(book.doc, idx)?
+        } catch {
+            e => fail EngineError.Parse { msg: "failed to extract PDF page $idx: ${e.msg}" }
+        },
     }
 }
 
@@ -214,6 +302,15 @@ pub fn Book.chapter_html(b: Book, idx: u64) -> str fails { EngineError } {
         BookInner.Cbz { book } => {
             let uri = try { caliblood.cbz.cbz_page_data_uri(book, idx)? } catch { _ => "" }
             "<img src=\"$uri\" alt=\"Page ${idx + 1}\"/>"
+        }
+        BookInner.Pdf { book } => {
+            let raw = try {
+                pageblood.extract_page_text_clean(book.doc, idx)?
+            } catch {
+                e => fail EngineError.Parse { msg: "failed to extract PDF page $idx: ${e.msg}" }
+            }
+            let esc = caliblood.xml.escape_xml(raw).replace("\n\n", "</p><p>").replace("\n", "<br/>")
+            "<p>$esc</p>"
         }
     }
 }

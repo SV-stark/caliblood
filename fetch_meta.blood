@@ -517,80 +517,66 @@ fn build_open_library_url(opts: FetchOptions, isbn: str) -> (str, bool) {
     ("https://openlibrary.org/search.json?${std.text.join(parts, "&")}&limit=1", false)
 }
 
-fn fetch_url_text(url: str, timeout_s: u64, verbose: bool) -> Result<str, str> needs { std.sys.Process, std.sys.Stdio } {
-    if verbose {
-        std.sys.Stdio.eprintln("[fetch-meta] GET $url")
+fn make_fetch_request(url: str, timeout_s: u64) -> Result<http.ClientRequest, str> {
+    let tmo = http.ClientTimeout {
+        connect_ms: timeout_s * 1000u64,
+        headers_ms: timeout_s * 1000u64,
+        total_ms: timeout_s * 1000u64,
+        idle_ms: timeout_s * 1000u64,
     }
-    let args = Vec.new<str>()
-    args.push("-sS")
-    args.push("-L")
-    args.push("--fail")
-    args.push("--max-time")
-    args.push(std.text.show(timeout_s))
-    args.push("-A")
-    args.push("caliblood/0.7.0")
-    args.push(url.clone())
-    let cmd = std.sys.Command {
-        program: "curl",
-        args: args,
-        cwd: "",
-        env: Option.None,
-        stdout: std.sys.Stream.Capture,
-        stderr: std.sys.Stream.Capture,
-        timeout_ns: (timeout_s + 5) * 1000000000,
-        raw_win_args: Option.None,
+    let req0 = http.ClientRequest.get(url).with_timeout(tmo)
+    let req = try {
+        req0.with_header("User-Agent", "caliblood/0.8.0")?
+    } catch {
+        e => { return Result.Err("invalid request header: ${std.text.show(e)}") }
     }
-    let out = try { std.sys.Process.run_status(cmd)? } catch { e => { return Result.Err("curl failed: ${std.text.show(e)}") } }
-    if out.timed_out {
-        return Result.Err("request timed out after ${timeout_s}s")
-    }
-    match out.status {
-        std.sys.Exit.Code { code } => {
-            if code != 0 {
-                return Result.Err("HTTP error (curl exit $code): ${out.stderr.trim()}")
-            }
-        }
-        _ => {
-            return Result.Err("curl terminated abnormally")
-        }
-    }
-    Result.Ok(out.stdout)
+    Result.Ok(move req)
 }
 
-fn fetch_url_to_file(url: str, dest: str, timeout_s: u64, verbose: bool) -> bool needs { std.sys.Process, std.sys.Stdio } {
+fn fetch_url_text(url: str, timeout_s: u64, verbose: bool) -> Result<str, str> needs { http.Client, std.Log } {
     if verbose {
-        std.sys.Stdio.eprintln("[fetch-meta] Downloading cover -> $dest ($url)")
+        std.Log.debug("fetch-meta GET $url")
     }
-    let args = Vec.new<str>()
-    args.push("-sS")
-    args.push("-L")
-    args.push("--fail")
-    args.push("--max-time")
-    args.push(std.text.show(timeout_s))
-    args.push("-A")
-    args.push("caliblood/0.7.0")
-    args.push("-o")
-    args.push(dest.clone())
-    args.push(url.clone())
-    let cmd = std.sys.Command {
-        program: "curl",
-        args: args,
-        cwd: "",
-        env: Option.None,
-        stdout: std.sys.Stream.Capture,
-        stderr: std.sys.Stream.Capture,
-        timeout_ns: (timeout_s + 5) * 1000000000,
-        raw_win_args: Option.None,
+    let req = match make_fetch_request(url, timeout_s) {
+        Result.Ok(r) => move r,
+        Result.Err(msg) => { return Result.Err(msg) }
     }
-    let out = try { std.sys.Process.run_status(cmd)? } catch { _ => { return false } }
-    if out.timed_out { return false }
-    match out.status {
-        std.sys.Exit.Code { code } => code == 0,
-        _ => false,
+    let resp = try {
+        http.execute_with_redirects(req, http.RedirectConfig {})?.filter_status_ok()?
+    } catch {
+        e => { return Result.Err("HTTP error: ${std.text.show(e)}") }
+    }
+    Result.Ok(resp.body.into_str_lossy())
+}
+
+fn fetch_url_to_file(url: str, dest: str, timeout_s: u64, verbose: bool) -> bool needs { http.Client, std.sys.Fs, std.Log } {
+    if verbose {
+        std.Log.debug("fetch-meta downloading cover -> $dest ($url)")
+    }
+    let req = match make_fetch_request(url, timeout_s) {
+        Result.Ok(r) => move r,
+        Result.Err(_) => { return false }
+    }
+    let resp = try {
+        http.execute_with_redirects(req, http.RedirectConfig {})?.filter_status_ok()?
+    } catch {
+        e => {
+            if verbose { std.Log.warn("fetch-meta cover HTTP error: ${std.text.show(e)}") }
+            return false
+        }
+    }
+    try {
+        std.sys.Fs.write(dest, resp.body)?
+        true
+    } catch {
+        e => {
+            if verbose { std.Log.warn("fetch-meta cover write error: ${std.text.show(e)}") }
+            false
+        }
     }
 }
 
-pub fn fetch_metadata(opts: FetchOptions) -> FetchOutcome needs { std.sys.Process, std.sys.Stdio } {
+pub fn fetch_metadata(opts: FetchOptions) -> FetchOutcome needs { http.Client, std.sys.Fs, std.Log } {
     let isbn = effective_isbn(opts)
     let timeout_s = if opts.timeout_s == 0 { 30u64 } else { opts.timeout_s }
     let merged = caliblood.epub.Metadata.empty()
@@ -618,13 +604,13 @@ pub fn fetch_metadata(opts: FetchOptions) -> FetchOutcome needs { std.sys.Proces
                             sources.push(res.source)
                         }
                         Option.None => {
-                            if opts.verbose { std.sys.Stdio.eprintln("[fetch-meta] Google: no matching results") }
+                            if opts.verbose { std.Log.debug("fetch-meta Google: no matching results") }
                         }
                     }
                 }
                 Result.Err(msg) => {
                     last_err = msg.clone()
-                    if opts.verbose { std.sys.Stdio.eprintln("[fetch-meta] Google error: $msg") }
+                    if opts.verbose { std.Log.warn("fetch-meta Google error: $msg") }
                 }
             }
         }
@@ -654,13 +640,13 @@ pub fn fetch_metadata(opts: FetchOptions) -> FetchOutcome needs { std.sys.Proces
                             sources.push(res.source)
                         }
                         Option.None => {
-                            if opts.verbose { std.sys.Stdio.eprintln("[fetch-meta] Open Library: no matching results") }
+                            if opts.verbose { std.Log.debug("fetch-meta Open Library: no matching results") }
                         }
                     }
                 }
                 Result.Err(msg) => {
                     last_err = msg.clone()
-                    if opts.verbose { std.sys.Stdio.eprintln("[fetch-meta] Open Library error: $msg") }
+                    if opts.verbose { std.Log.warn("fetch-meta Open Library error: $msg") }
                 }
             }
         }
@@ -671,7 +657,7 @@ pub fn fetch_metadata(opts: FetchOptions) -> FetchOutcome needs { std.sys.Proces
         if fetch_url_to_file(cover_url, opts.cover_out, timeout_s, opts.verbose) {
             cover_saved = opts.cover_out.clone()
         } else if opts.verbose {
-            std.sys.Stdio.eprintln("[fetch-meta] Failed to download cover from $cover_url")
+            std.Log.warn("fetch-meta failed to download cover from $cover_url")
         }
     }
 

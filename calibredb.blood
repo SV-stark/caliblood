@@ -1590,13 +1590,15 @@ pub fn cmd_catalog(lib_path: str, fmt: str, search: str, output: str) needs { st
     let rows = query_rows(lib_path, sql)?
     let low = std.text.ascii_lower_str(fmt)
     let out = std.bytes.Bytes.new()
-    if low == "csv" {
+    if low == "csv" || low == "tsv" {
+        let csv_opts = if low == "tsv" { csv.Options.tsv() } else { csv.Options.rfc4180() }
+        let sep = if low == "tsv" { 9u8 } else { 44u8 }
         let headers = Vec.new<str>()
         headers.push("id"); headers.push("title"); headers.push("authors"); headers.push("series"); headers.push("series_index"); headers.push("publisher"); headers.push("pubdate"); headers.push("tags"); headers.push("isbn"); headers.push("formats"); headers.push("rating"); headers.push("comments")
         let hi: u64 = 0
         while hi < headers.len() {
-            if hi > 0 { out.push_byte(44) }
-            out.push_str(csv_cell(headers[hi]))
+            if hi > 0 { out.push_byte(sep) }
+            csv.write_field(mut out, headers[hi], csv_opts)
             hi = hi + 1
         }
         out.push_byte(10)
@@ -1605,8 +1607,9 @@ pub fn cmd_catalog(lib_path: str, fmt: str, search: str, output: str) needs { st
             let row = rows[r]
             let c: u64 = 0
             while c < 12 {
-                if c > 0 { out.push_byte(44) }
-                out.push_str(csv_cell(if c < row.len() { row[c] } else { "" }))
+                if c > 0 { out.push_byte(sep) }
+                let cell = if c < row.len() { row[c] } else { "" }
+                csv.write_field(mut out, cell, csv_opts)
                 c = c + 1
             }
             out.push_byte(10)

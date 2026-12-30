@@ -1,0 +1,103 @@
+/// Property-based parser robustness tests powered by `verify` (Blood 0.0.28).
+namespace caliblood.verify_tests
+
+fn gen_bytes(mut t: std.Tape, max_len: u64) -> Vec<u8> {
+    let n = t.uint_span(0u64, max_len)
+    let out = Vec.with_capacity<u8>(n)
+    for _i in 0..n {
+        out.push(t.uint_span(0u64, 255u64).to_u8())
+    }
+    out
+}
+
+fn gen_ascii(mut t: std.Tape, max_len: u64) -> str {
+    let n = t.uint_span(0u64, max_len)
+    let out = std.bytes.Bytes.new()
+    for _i in 0..n {
+        out.push_byte(t.uint_span(32u64, 126u64).to_u8())
+    }
+    out.into_str_lossy()
+}
+
+test "verify property: cfi round-trip point ordering" {
+    verify.property(verify.TrialOptions { trials: 64u64, name: "cfi_point_roundtrip" }) { mut t =>
+        let ch = t.uint_span(0u64, 50u64)
+        let el = t.uint_span(0u64, 500u64)
+        let off = t.uint_span(0u64, 5000u64)
+        let raw = caliblood.cfi.build_point_cfi(ch, el, off)
+        match caliblood.cfi.parse_cfi(raw) {
+            .Some(parsed) => {
+                parsed.start.char_offset == .Some(off)
+                    && parsed.start.path_steps.len() > 0u64
+                    && parsed.end is .None
+            }
+            .None => false,
+        }
+    }
+}
+
+test "verify property: cfi parse handles arbitrary ascii without panic" {
+    verify.property(verify.TrialOptions { trials: 64u64, name: "cfi_fuzz_ascii" }) { mut t =>
+        let s = gen_ascii(mut t, 64u64)
+        let _ = caliblood.cfi.parse_cfi(s)
+        true
+    }
+}
+
+test "verify property: search_query translate handles arbitrary ascii without panic" {
+    verify.property(verify.TrialOptions { trials: 64u64, name: "search_query_fuzz" }) { mut t =>
+        let q = gen_ascii(mut t, 80u64)
+        let custom = Vec.new<caliblood.search_query.CustomCol>()
+        let sql = caliblood.search_query.translate(q, custom)
+        sql.len() > 0u64
+    }
+}
+
+test "verify property: mobi parser rejects arbitrary bytes safely" {
+    verify.property(verify.TrialOptions { trials: 64u64, name: "mobi_fuzz" }) { mut t =>
+        let b = gen_bytes(mut t, 96u64)
+        let _ = caliblood.mobi.is_mobi_or_azw3(b.view_of())
+        let _ = try {
+            let _m = caliblood.mobi.MobiBook.open(b.view_of())?
+            true
+        } catch {
+            _ => true
+        }
+        true
+    }
+}
+
+test "verify property: kfx parser rejects arbitrary bytes safely" {
+    verify.property(verify.TrialOptions { trials: 64u64, name: "kfx_fuzz" }) { mut t =>
+        let b = gen_bytes(mut t, 96u64)
+        let _ = caliblood.kfx.is_kfx(b.view_of())
+        let _ = try {
+            let _k = caliblood.kfx.KfxBook.open(b.view_of())?
+            true
+        } catch {
+            _ => true
+        }
+        true
+    }
+}
+
+test "verify property: fb2 xml parser handles arbitrary ascii safely" {
+    verify.property(verify.TrialOptions { trials: 64u64, name: "fb2_fuzz" }) { mut t =>
+        let s = gen_ascii(mut t, 96u64)
+        let _ = caliblood.fb2.parse_fb2_xml(s)
+        true
+    }
+}
+
+test "verify property: pageblood pdf parser rejects arbitrary bytes safely" {
+    verify.property(verify.TrialOptions { trials: 64u64, name: "pdf_fuzz" }) { mut t =>
+        let b = gen_bytes(mut t, 96u64)
+        let _ = try {
+            let _d = pageblood.load_pdf(move b)?
+            true
+        } catch {
+            _ => true
+        }
+        true
+    }
+}

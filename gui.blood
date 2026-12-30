@@ -55,7 +55,7 @@ pub struct AppState {
     pub is_error: bool = false
 }
 
-fn preset_at(idx: u64) -> hero.theme.Preset {
+fn preset_at(idx: u64) -> poraui.theme.Preset {
     match idx % 7u64 {
         0 => .Default,
         1 => .Emerald,
@@ -79,9 +79,9 @@ fn preset_label(idx: u64) -> str {
     }
 }
 
-fn current_theme(s: AppState) -> hero.theme.Theme {
-    let app = if s.dark { hero.theme.Appearance.Dark } else { hero.theme.Appearance.Light }
-    hero.theme.Theme.skin(app, preset_at(s.preset_idx))
+fn current_theme(s: AppState) -> poraui.theme.Theme {
+    let app = if s.dark { poraui.theme.Appearance.Dark } else { poraui.theme.Appearance.Light }
+    poraui.theme.Theme.skin(app, preset_at(s.preset_idx))
 }
 
 fn parse_u64_safe(s: str) -> u64 {
@@ -192,10 +192,10 @@ fn row_matches(row: BookRow, q_low: str) -> bool {
         || std.text.ascii_lower_str(row.series).contains(q_low)
 }
 
-fn draw_topbar(s: AppState, mut v: ui.View<Msg>, t: hero.theme.Theme) {
+fn draw_topbar(s: AppState, mut v: ui.View<Msg>, t: poraui.theme.Theme) {
     let bar_st = v.style(ui.Style {
-        bg: .Some(hero.ink(t.surface)),
-        border: .Some(hero.ink(t.border)),
+        bg: .Some(poraui.ink(t.surface)),
+        border: .Some(poraui.ink(t.border)),
         border_w: 1.0,
     })
     v.row("topbar", ui.Box {
@@ -207,28 +207,28 @@ fn draw_topbar(s: AppState, mut v: ui.View<Msg>, t: hero.theme.Theme) {
         style: bar_st,
     }) { mut v =>
         v.row("brand", ui.Box { w: .Hug, gap: 8.0, align: .Center }) { mut v =>
-            hero.heading(mut v, "title", "caliblood", t, .H4)
-            hero.chip(mut v, "count", "${s.books.len()} books", t, hero.Chip { color: .Accent, variant: .Soft, size: .Sm })
+            poraui.heading(mut v, "title", "caliblood", t, .H4)
+            poraui.chip(mut v, "count", "${s.books.len()} books", t, poraui.Chip { color: .Accent, variant: .Soft, size: .Sm })
         }
         v.row("lib-bar", ui.Box { w: .Fill, gap: 8.0, align: .Center }) { mut v =>
-            hero.input(mut v, "lib-path", "Calibre library folder path...", s.lib_path, t, hero.Input {
+            poraui.input(mut v, "lib-path", "Calibre library folder path...", s.lib_path, t, poraui.Input {
                 size: .Sm,
                 width: .Fill,
                 icon: .Some(.Folder),
             }, { move val => Msg.SetLibPath { value: move val } })
-            hero.button(mut v, "load-lib", "Load Library", t, hero.Button {
+            poraui.button(mut v, "load-lib", "Load Library", t, poraui.Button {
                 size: .Sm,
                 variant: .Primary,
                 radius: .Md,
             }, Msg.LoadLibrary)
         }
         v.row("theme-actions", ui.Box { w: .Hug, gap: 8.0, align: .Center }) { mut v =>
-            hero.button(mut v, "preset", preset_label(s.preset_idx), t, hero.Button {
+            poraui.button(mut v, "preset", preset_label(s.preset_idx), t, poraui.Button {
                 size: .Sm,
                 variant: .Secondary,
                 radius: .Md,
             }, Msg.NextPreset)
-            hero.button(mut v, "mode", if s.dark { "Light" } else { "Dark" }, t, hero.Button {
+            poraui.button(mut v, "mode", if s.dark { "Light" } else { "Dark" }, t, poraui.Button {
                 size: .Sm,
                 variant: .Outline,
                 radius: .Md,
@@ -237,11 +237,11 @@ fn draw_topbar(s: AppState, mut v: ui.View<Msg>, t: hero.theme.Theme) {
     }
 }
 
-fn draw_sidebar(s: AppState, mut v: ui.View<Msg>, t: hero.theme.Theme) {
+fn draw_sidebar(s: AppState, mut v: ui.View<Msg>, t: poraui.theme.Theme) {
     let q_low = std.text.ascii_lower_str(s.search.trim())
     let panel_st = v.style(ui.Style {
-        bg: .Some(hero.ink(t.surface)),
-        border: .Some(hero.ink(t.border)),
+        bg: .Some(poraui.ink(t.surface)),
+        border: .Some(poraui.ink(t.border)),
         border_w: 1.0,
         radius: t.radius * 2.0,
     })
@@ -252,17 +252,17 @@ fn draw_sidebar(s: AppState, mut v: ui.View<Msg>, t: hero.theme.Theme) {
         pad: ui.Insets.all(12.0),
         style: panel_st,
     }) { mut v =>
-        hero.heading(mut v, "lib-heading", "Library", t, .H5)
-        hero.search_field(mut v, "search", "Filter title, author, format...", s.search, t, hero.Input {
+        poraui.heading(mut v, "lib-heading", "Library", t, .H5)
+        poraui.search_field(mut v, "search", "Filter title, author, format...", s.search, t, poraui.Input {
             size: .Sm,
             width: .Fill,
         }, { move val => Msg.SetSearch { value: move val } })
         v.row("direct-open", ui.Box { w: .Fill, gap: 6.0, align: .Center }) { mut v =>
-            hero.input(mut v, "file-path", "Open ebook file path...", s.file_path, t, hero.Input {
+            poraui.input(mut v, "file-path", "Open ebook file path...", s.file_path, t, poraui.Input {
                 size: .Sm,
                 width: .Fill,
             }, { move val => Msg.SetFilePath { value: move val } })
-            hero.button(mut v, "open-file", "Open", t, hero.Button {
+            poraui.button(mut v, "open-file", "Open", t, poraui.Button {
                 size: .Sm,
                 variant: .Secondary,
                 radius: .Md,
@@ -281,9 +281,9 @@ fn draw_sidebar(s: AppState, mut v: ui.View<Msg>, t: hero.theme.Theme) {
                 let bg = if is_sel { t.soft(.Accent, false) } else { t.surface_secondary }
                 let border_c = if is_sel { t.accent } else { t.border }
                 let item_st = v.style(ui.Style {
-                    bg: .Some(hero.ink(bg)),
-                    hover_bg: .Some(hero.ink(t.soft(.Accent, true))),
-                    border: .Some(hero.ink(border_c)),
+                    bg: .Some(poraui.ink(bg)),
+                    hover_bg: .Some(poraui.ink(t.soft(.Accent, true))),
+                    border: .Some(poraui.ink(border_c)),
                     border_w: 1.0,
                     radius: t.radius * 1.5,
                 })
@@ -295,13 +295,13 @@ fn draw_sidebar(s: AppState, mut v: ui.View<Msg>, t: hero.theme.Theme) {
                     style: item_st,
                 }) { mut v =>
                     v.on_click(Msg.SelectBook { idx: i })
-                    hero.text(mut v, "title", row.title, t, hero.Text {
+                    poraui.text(mut v, "title", row.title, t, poraui.Text {
                         size: t.font_sm,
                         face: ui.FACE_MEDIUM,
                         width: .Fill,
                     })
                     if !row.author.is_empty() {
-                        hero.text(mut v, "author", row.author, t, hero.Text {
+                        poraui.text(mut v, "author", row.author, t, poraui.Text {
                             size: t.font_xs,
                             muted: true,
                             width: .Fill,
@@ -309,13 +309,13 @@ fn draw_sidebar(s: AppState, mut v: ui.View<Msg>, t: hero.theme.Theme) {
                     }
                     if !row.formats.is_empty() {
                         v.row("fmt-row", ui.Box { w: .Hug, gap: 4.0 }) { mut v =>
-                            hero.chip(mut v, "fmts", row.formats, t, hero.Chip { size: .Sm, variant: .Secondary })
+                            poraui.chip(mut v, "fmts", row.formats, t, poraui.Chip { size: .Sm, variant: .Secondary })
                         }
                     }
                 }
             }
             if shown == 0 {
-                hero.empty_state(mut v, "empty-lib", t, hero.EmptyState {
+                poraui.empty_state(mut v, "empty-lib", t, poraui.EmptyState {
                     title: if s.books.len() == 0 { "No library loaded" } else { "No matching books" },
                     description: if s.books.len() == 0 { "Enter a Calibre library path above and click Load Library, or open a book file directly." } else { "Try a different filter query." },
                     icon: .Some(.BookOpen),
@@ -325,10 +325,10 @@ fn draw_sidebar(s: AppState, mut v: ui.View<Msg>, t: hero.theme.Theme) {
     }
 }
 
-fn draw_reader(s: AppState, mut v: ui.View<Msg>, t: hero.theme.Theme) {
+fn draw_reader(s: AppState, mut v: ui.View<Msg>, t: poraui.theme.Theme) {
     let panel_st = v.style(ui.Style {
-        bg: .Some(hero.ink(t.surface)),
-        border: .Some(hero.ink(t.border)),
+        bg: .Some(poraui.ink(t.surface)),
+        border: .Some(poraui.ink(t.border)),
         border_w: 1.0,
         radius: t.radius * 2.0,
     })
@@ -341,7 +341,7 @@ fn draw_reader(s: AppState, mut v: ui.View<Msg>, t: hero.theme.Theme) {
     }) { mut v =>
         match s.open_book {
             .None => {
-                hero.empty_state(mut v, "empty-reader", t, hero.EmptyState {
+                poraui.empty_state(mut v, "empty-reader", t, poraui.EmptyState {
                     title: "Ready to read",
                     description: "Select a book from your library and click Open Book, or paste an EPUB/KFX/AZW3/MOBI/FB2/CBZ path on the left.",
                     icon: .Some(.BookOpen),
@@ -349,26 +349,26 @@ fn draw_reader(s: AppState, mut v: ui.View<Msg>, t: hero.theme.Theme) {
             }
             .Some(b) => {
                 let total = b.chapters.len()
-                let ch_title = if b.chapter_idx < b.chapter_titles.len() { b.chapter_titles[b.chapter_idx] } else { "Chapter ${b.chapter_idx + 1}" }
+                let ch_title = if b.chapter_idx < b.chapter_titles.len() { b.chapter_titles[b.chapter_idx].clone() } else { "Chapter ${b.chapter_idx + 1}" }
                 v.row("reader-head", ui.Box { w: .Fill, h: .Hug, gap: 10.0, align: .Center }) { mut v =>
                     v.col("book-heading", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
-                        hero.heading(mut v, "book-title", b.title, t, .H4)
-                        hero.text(mut v, "ch-subtitle", ch_title, t, hero.Text { size: t.font_xs, muted: true })
+                        poraui.heading(mut v, "book-title", b.title, t, .H4)
+                        poraui.text(mut v, "ch-subtitle", ch_title, t, poraui.Text { size: t.font_xs, muted: true })
                     }
-                    hero.chip(mut v, "fmt-chip", std.text.ascii_upper_str(b.format), t, hero.Chip { color: .Accent, variant: .Soft, size: .Sm })
-                    hero.button(mut v, "toc-toggle", if s.show_chapters { "Hide TOC" } else { "TOC" }, t, hero.Button {
+                    poraui.chip(mut v, "fmt-chip", std.text.ascii_upper_str(b.format), t, poraui.Chip { color: .Accent, variant: .Soft, size: .Sm })
+                    poraui.button(mut v, "toc-toggle", if s.show_chapters { "Hide TOC" } else { "TOC" }, t, poraui.Button {
                         size: .Sm,
                         variant: .Secondary,
                         radius: .Md,
                     }, Msg.ToggleChapters)
-                    hero.button(mut v, "prev-ch", "Prev", t, hero.Button {
+                    poraui.button(mut v, "prev-ch", "Prev", t, poraui.Button {
                         size: .Sm,
                         variant: .Outline,
                         radius: .Md,
                         disabled: b.chapter_idx == 0,
                     }, Msg.PrevChapter)
-                    hero.text(mut v, "ch-pos", if total == 0 { "0 / 0" } else { "${b.chapter_idx + 1} / $total" }, t, hero.Text { size: t.font_xs, muted: true })
-                    hero.button(mut v, "next-ch", "Next", t, hero.Button {
+                    poraui.text(mut v, "ch-pos", if total == 0 { "0 / 0" } else { "${b.chapter_idx + 1} / $total" }, t, poraui.Text { size: t.font_xs, muted: true })
+                    poraui.button(mut v, "next-ch", "Next", t, poraui.Button {
                         size: .Sm,
                         variant: .Outline,
                         radius: .Md,
@@ -379,12 +379,12 @@ fn draw_reader(s: AppState, mut v: ui.View<Msg>, t: hero.theme.Theme) {
                     v.scroll("toc-list", ui.Box { w: .Fill, h: .Fixed(140.0), gap: 4.0, pad: ui.Insets.all(8.0) }) { mut v =>
                         for ci in 0..total {
                             let label = if ci < b.chapter_titles.len() && !b.chapter_titles[ci].is_empty() {
-                                b.chapter_titles[ci]
+                                b.chapter_titles[ci].clone()
                             } else {
                                 "Chapter ${ci + 1}"
                             }
                             let active = ci == b.chapter_idx
-                            hero.button(mut v, "toc-$ci", label, t, hero.Button {
+                            poraui.button(mut v, "toc-$ci", label, t, poraui.Button {
                                 size: .Sm,
                                 variant: if active { .Primary } else { .Ghost },
                                 radius: .Md,
@@ -395,7 +395,7 @@ fn draw_reader(s: AppState, mut v: ui.View<Msg>, t: hero.theme.Theme) {
                 }
                 let body_text = if b.chapter_idx < b.chapters.len() { b.chapters[b.chapter_idx] } else { "" }
                 v.scroll("chapter-scroll", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.xy(8.0, 4.0) }) { mut v =>
-                    hero.text(mut v, "chapter-body", if body_text.is_empty() { "(Empty chapter)" } else { body_text }, t, hero.Text {
+                    poraui.text(mut v, "chapter-body", if body_text.is_empty() { "(Empty chapter)" } else { body_text }, t, poraui.Text {
                         size: t.font_md,
                         width: .Fill,
                     })
@@ -405,42 +405,42 @@ fn draw_reader(s: AppState, mut v: ui.View<Msg>, t: hero.theme.Theme) {
     }
 }
 
-fn draw_inspector(s: AppState, mut v: ui.View<Msg>, t: hero.theme.Theme) {
+fn draw_inspector(s: AppState, mut v: ui.View<Msg>, t: poraui.theme.Theme) {
     v.col("inspector", ui.Box {
         w: .Fixed(280.0),
         h: .Fill,
         gap: 12.0,
     }) { mut v =>
-        hero.card(mut v, "meta-card", t, hero.Card { padding: 14.0, gap: 10.0 }) { mut v =>
-            hero.card_header(mut v) { mut v =>
-                hero.card_title(mut v, "Metadata", t)
-                hero.card_description(mut v, "Selected book details", t)
+        poraui.card(mut v, "meta-card", t, poraui.Card { padding: 14.0, gap: 10.0 }) { mut v =>
+            poraui.card_header(mut v) { mut v =>
+                poraui.card_title(mut v, "Metadata", t)
+                poraui.card_description(mut v, "Selected book details", t)
             }
-            hero.card_content(mut v) { mut v =>
+            poraui.card_content(mut v) { mut v =>
                 match s.selected_idx {
                     .Some(idx) => {
                         if idx < s.books.len() {
                             let row = s.books[idx]
-                            hero.text(mut v, "m-title", row.title, t, hero.Text { size: t.font_sm, face: ui.FACE_SEMIBOLD, width: .Fill })
+                            poraui.text(mut v, "m-title", row.title, t, poraui.Text { size: t.font_sm, face: ui.FACE_SEMIBOLD, width: .Fill })
                             if !row.author.is_empty() {
-                                hero.text(mut v, "m-author", "Author: ${row.author}", t, hero.Text { size: t.font_xs, muted: true, width: .Fill })
+                                poraui.text(mut v, "m-author", "Author: ${row.author}", t, poraui.Text { size: t.font_xs, muted: true, width: .Fill })
                             }
                             if !row.series.is_empty() {
-                                hero.text(mut v, "m-series", "Series: ${row.series}", t, hero.Text { size: t.font_xs, muted: true, width: .Fill })
+                                poraui.text(mut v, "m-series", "Series: ${row.series}", t, poraui.Text { size: t.font_xs, muted: true, width: .Fill })
                             }
                             if !row.publisher.is_empty() {
-                                hero.text(mut v, "m-pub", "Publisher: ${row.publisher}", t, hero.Text { size: t.font_xs, muted: true, width: .Fill })
+                                poraui.text(mut v, "m-pub", "Publisher: ${row.publisher}", t, poraui.Text { size: t.font_xs, muted: true, width: .Fill })
                             }
                             if !row.language.is_empty() {
-                                hero.text(mut v, "m-lang", "Language: ${row.language}", t, hero.Text { size: t.font_xs, muted: true, width: .Fill })
+                                poraui.text(mut v, "m-lang", "Language: ${row.language}", t, poraui.Text { size: t.font_xs, muted: true, width: .Fill })
                             }
                             if !row.rating.is_empty() {
-                                hero.text(mut v, "m-rating", "Rating: ${row.rating}", t, hero.Text { size: t.font_xs, muted: true, width: .Fill })
+                                poraui.text(mut v, "m-rating", "Rating: ${row.rating}", t, poraui.Text { size: t.font_xs, muted: true, width: .Fill })
                             }
                             if !row.formats.is_empty() {
-                                hero.chip(mut v, "m-fmt", row.formats, t, hero.Chip { color: .Success, variant: .Soft, size: .Sm })
+                                poraui.chip(mut v, "m-fmt", row.formats, t, poraui.Chip { color: .Success, variant: .Soft, size: .Sm })
                             }
-                            hero.button(mut v, "open-selected", "Open Book", t, hero.Button {
+                            poraui.button(mut v, "open-selected", "Open Book", t, poraui.Button {
                                 size: .Md,
                                 variant: .Primary,
                                 radius: .Md,
@@ -449,7 +449,7 @@ fn draw_inspector(s: AppState, mut v: ui.View<Msg>, t: hero.theme.Theme) {
                         }
                     }
                     .None => {
-                        hero.text(mut v, "no-sel", "Select a book from the list to inspect its metadata.", t, hero.Text {
+                        poraui.text(mut v, "no-sel", "Select a book from the list to inspect its metadata.", t, poraui.Text {
                             size: t.font_xs,
                             muted: true,
                             width: .Fill,
@@ -460,15 +460,15 @@ fn draw_inspector(s: AppState, mut v: ui.View<Msg>, t: hero.theme.Theme) {
         }
         match s.open_book {
             .Some(b) => {
-                hero.card(mut v, "stats-card", t, hero.Card { padding: 14.0, gap: 8.0, level: .Secondary }) { mut v =>
-                    hero.card_header(mut v) { mut v =>
-                        hero.card_title(mut v, "Reader Stats", t)
+                poraui.card(mut v, "stats-card", t, poraui.Card { padding: 14.0, gap: 8.0, level: .Secondary }) { mut v =>
+                    poraui.card_header(mut v) { mut v =>
+                        poraui.card_title(mut v, "Reader Stats", t)
                     }
-                    hero.card_content(mut v) { mut v =>
-                        hero.text(mut v, "st-fmt", "Format: ${std.text.ascii_upper_str(b.format)}", t, hero.Text { size: t.font_xs, muted: true })
-                        hero.text(mut v, "st-ch", "Chapters: ${b.chapters.len()}", t, hero.Text { size: t.font_xs, muted: true })
-                        hero.text(mut v, "st-words", "Words: ${b.word_count}", t, hero.Text { size: t.font_xs, muted: true })
-                        hero.code(mut v, "st-path", b.path, t)
+                    poraui.card_content(mut v) { mut v =>
+                        poraui.text(mut v, "st-fmt", "Format: ${std.text.ascii_upper_str(b.format)}", t, poraui.Text { size: t.font_xs, muted: true })
+                        poraui.text(mut v, "st-ch", "Chapters: ${b.chapters.len()}", t, poraui.Text { size: t.font_xs, muted: true })
+                        poraui.text(mut v, "st-words", "Words: ${b.word_count}", t, poraui.Text { size: t.font_xs, muted: true })
+                        poraui.code(mut v, "st-path", b.path, t)
                     }
                 }
             }
@@ -479,7 +479,7 @@ fn draw_inspector(s: AppState, mut v: ui.View<Msg>, t: hero.theme.Theme) {
 
 pub fn draw(s: AppState, mut v: ui.View<Msg>) {
     let t = current_theme(s)
-    let page_st = v.style(ui.Style { bg: .Some(hero.ink(t.background)) })
+    let page_st = v.style(ui.Style { bg: .Some(poraui.ink(t.background)) })
     v.col("root", ui.Box { w: .Fill, h: .Fill, gap: 0.0, style: page_st }) { mut v =>
         draw_topbar(s, mut v, t)
         v.row("workspace", ui.Box { w: .Fill, h: .Fill, gap: 12.0, pad: ui.Insets.all(12.0) }) { mut v =>
@@ -489,7 +489,7 @@ pub fn draw(s: AppState, mut v: ui.View<Msg>) {
         }
         if !s.status.is_empty() {
             v.row("status-wrap", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.xy(12.0, 8.0) }) { mut v =>
-                hero.alert(mut v, "status-alert", t, hero.Alert {
+                poraui.alert(mut v, "status-alert", t, poraui.Alert {
                     title: if s.is_error { "Error" } else { "Status" },
                     description: s.status.clone(),
                     color: if s.is_error { .Danger } else { .Success },
