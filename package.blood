@@ -31,10 +31,10 @@ Package {
         Dep { name: "http.tls", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
         Dep { name: "tls", source: .Blood, caps: [.Fs] }
         Dep { name: "tls.awslc", source: .Blood, caps: [.Fs, .Random], allow_ffi: true }
-        Dep { name: "poraui.core", source: .Git { url: "https://github.com/Porabuild/BloodHeroUI.git", rev: "4c28f6d08672aa51364bc53a57b7f9b9f0a903b7", path: "bindings/blood/packages/core" } }
-        Dep { name: "poraui.theme", source: .Git { url: "https://github.com/Porabuild/BloodHeroUI.git", rev: "4c28f6d08672aa51364bc53a57b7f9b9f0a903b7", path: "bindings/blood/packages/theme" } }
-        Dep { name: "poraui", source: .Git { url: "https://github.com/Porabuild/BloodHeroUI.git", rev: "4c28f6d08672aa51364bc53a57b7f9b9f0a903b7", path: "bindings/blood/packages/components" } }
-        Dep { name: "pageblood", source: .Git { url: "https://github.com/SV-stark/pageblood.git", rev: "b63f8093b45f0658574c417ad9edb13bc4b8aea8" } }
+        Dep { name: "poraui.core", source: .Git { url: "https://github.com/Porabuild/BloodHeroUI.git", rev: "4fb221b48191dc69ff61a87c824db82a01c0e844", path: "bindings/blood/packages/core" } }
+        Dep { name: "poraui.theme", source: .Git { url: "https://github.com/Porabuild/BloodHeroUI.git", rev: "4fb221b48191dc69ff61a87c824db82a01c0e844", path: "bindings/blood/packages/theme" } }
+        Dep { name: "poraui", source: .Git { url: "https://github.com/Porabuild/BloodHeroUI.git", rev: "4fb221b48191dc69ff61a87c824db82a01c0e844", path: "bindings/blood/packages/components" }, allow_ffi: true }
+        Dep { name: "pageblood", source: .Git { url: "https://github.com/SV-stark/pageblood.git", rev: "0e999a7ae75dd26760951e426cb630aba4c5b104" } }
     ]
     test_deps: [
         Dep { name: "verify", source: .Blood }

@@ -50,6 +50,7 @@ fn map_zip_err(e: zip.Error, name: str) -> ZipError {
             zip.Feature.EnhancedDeflate => ZipError.BadFormat { msg: "enhanced DEFLATE is not supported" },
             zip.Feature.PatchedData => ZipError.BadFormat { msg: "patched ZIP data is not supported" },
             zip.Feature.UnsupportedFlags { bits } => ZipError.BadFormat { msg: "unsupported ZIP flags $bits" },
+            zip.Feature.Symlink => ZipError.BadFormat { msg: "symlink ZIP entries are not supported" },
         },
         zip.Error.TooManyEntries { count, limit } => ZipError.BadFormat { msg: "too many ZIP entries ($count > $limit)" },
         zip.Error.ArchiveTooLarge { size, limit } => ZipError.BadFormat { msg: "ZIP archive too large ($size > $limit)" },
